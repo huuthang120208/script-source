@@ -33,8 +33,8 @@ local CONFIG = {
         },
     },
     swingWaitSeconds = 0.34,
-    postKickWaitSeconds = 2,
-    teleportStaggerSeconds = 0.18,
+    postKickWaitSeconds = 5,
+    teleportStaggerSeconds = 0,
 }
 
 local FARM_BODY = [====[
@@ -80,7 +80,7 @@ local state = {
     axesCrafted = 0, meatEaten = 0, starJumps = 0, moveToken = 0,
     rejoining = false, swingWait = USER_CONFIG.swingWaitSeconds, marketBusy = false,
     rejoinSkippedTree = 0, rejoinAttempts = 0,
-    rejoinTimerVersion = 4,
+    rejoinTimerVersion = 5,
     marketDone = false, marketBought = 0, marketSpent = 0,
     rebirthBusy = false, rebirthsDone = 0, mineAllowed = false,
     joinedAt = os.clock(), groupOnAt = previousGroupOnAt or os.clock(),
@@ -778,14 +778,19 @@ end
 -- the local workspace files and external Node coordinator are not used.
 local NOIP_WAVE = "rbxassetid://507770239"
 local NOIP_POINT = "rbxassetid://507770453"
-local NOIP_PERIOD_MS = 3000
-local NOIP_EMIT_OFFSET_MS = 250
-local NOIP_KICK_OFFSET_MS = 2700
+local NOIP_CHEER = "rbxassetid://507770677"
+local NOIP_PERIOD_MS = 12000
+local NOIP_EMIT_OFFSET_MS = 600
+local NOIP_KICK_OFFSET_MS = 10000
 local noIpPlan
 local noIpEmitAtMs
 local noIpNextAllowedAtMs = 0
+local noIpBusy = false
+local noIpBusyTrack, noIpBusyAnimation, noIpBusyAnimator
+local noIpWaveOnlySince = {}
 local noIpNames = {}
 for _, name in ipairs(ALL_ACCOUNTS) do noIpNames[name] = true end
+local noIpLastMode = readGroupMode()
 
 local function noIpNowMs()
     return workspace:GetServerTimeNow() * 1000
@@ -793,10 +798,10 @@ end
 
 local function noIpAcceptSignal(nowMs)
     if state.mode ~= "ON" or workspace:GetAttribute("isVip") ~= VIP_OWNER_ID
-        or tree() ~= nil then return end
+        or state.marketBusy or noIpBusy or tree() ~= nil then return end
     local grid = math.floor(nowMs / NOIP_PERIOD_MS) * NOIP_PERIOD_MS
     local atMs = grid + NOIP_KICK_OFFSET_MS
-    if atMs - nowMs < 350 then return end
+    if atMs - nowMs < 1200 then return end
     if noIpPlan and noIpPlan.atMs <= atMs then return end
     noIpPlan = {sourceJob = game.JobId, atMs = atMs,
         teleportAtMs = atMs + 10000, reason = "noIpAnimation"}
@@ -806,7 +811,29 @@ local function noIpAcceptSignal(nowMs)
     state.plan = noIpPlan
 end
 
-local function noIpPlaySignal(grid)
+local function noIpUpdateBusyBeacon()
+    local char = player.Character
+    local humanoid = char and char:FindFirstChildOfClass("Humanoid")
+    local animator = humanoid and humanoid:FindFirstChildOfClass("Animator")
+    if noIpBusyTrack and (not state.marketBusy
+        or noIpBusyAnimator ~= animator) then
+        noIpBusyTrack:Stop(0.05)
+        noIpBusyAnimation:Destroy()
+        noIpBusyTrack, noIpBusyAnimation, noIpBusyAnimator = nil, nil, nil
+    end
+    if state.marketBusy and animator and not noIpBusyTrack then
+        local animation = Instance.new("Animation")
+        animation.AnimationId = NOIP_WAVE
+        local track = animator:LoadAnimation(animation)
+        track.Priority = Enum.AnimationPriority.Idle
+        track.Looped = true
+        track:Play(0.05, 0.2, 1)
+        noIpBusyTrack, noIpBusyAnimation, noIpBusyAnimator = track,
+            animation, animator
+    end
+end
+
+local function noIpPlaySignal()
     local char = player.Character
     local humanoid = char and char:FindFirstChildOfClass("Humanoid")
     local animator = humanoid and humanoid:FindFirstChildOfClass("Animator")
@@ -820,6 +847,8 @@ local function noIpPlaySignal(grid)
         local point = animator:LoadAnimation(pointAnim)
         wave.Priority = Enum.AnimationPriority.Idle
         point.Priority = Enum.AnimationPriority.Idle
+        wave.Looped = true
+        point.Looped = true
         wave:Play(0.05, 0.2, 1)
         task.wait(0.2)
         if not state.active or state.mode ~= "ON" or tree() ~= nil then
@@ -828,7 +857,11 @@ local function noIpPlaySignal(grid)
         end
         point:Play(0.05, 0.2, 1)
         noIpAcceptSignal(noIpNowMs())
-        task.wait(1.3)
+        while state.active and noIpPlan and noIpPlan.sourceJob == game.JobId
+            and state.mode == "ON" and tree() == nil
+            and noIpNowMs() < noIpPlan.atMs - 700 do
+            task.wait(0.2)
+        end
         wave:Stop(0.05)
         point:Stop(0.05)
     end)
@@ -838,9 +871,84 @@ local function noIpPlaySignal(grid)
     return ok
 end
 
+local function noIpPlayMode(mode)
+    local firstId = mode == "OFF" and NOIP_WAVE or NOIP_POINT
+    for _ = 1, 2 do
+        if not state.active or readGroupMode() ~= mode then return end
+        local char = player.Character
+        local humanoid = char and char:FindFirstChildOfClass("Humanoid")
+        local animator = humanoid and humanoid:FindFirstChildOfClass("Animator")
+        if not animator then return end
+        local firstAnim = Instance.new("Animation")
+        local cheerAnim = Instance.new("Animation")
+        firstAnim.AnimationId = firstId
+        cheerAnim.AnimationId = NOIP_CHEER
+        local ok, err = pcall(function()
+            local first = animator:LoadAnimation(firstAnim)
+            local cheer = animator:LoadAnimation(cheerAnim)
+            first.Priority = Enum.AnimationPriority.Idle
+            cheer.Priority = Enum.AnimationPriority.Idle
+            first:Play(0.05, 0.2, 1)
+            task.wait(0.2)
+            cheer:Play(0.05, 0.2, 1)
+            task.wait(1.1)
+            first:Stop(0.05)
+            cheer:Stop(0.05)
+        end)
+        firstAnim:Destroy()
+        cheerAnim:Destroy()
+        if not ok then
+            state.lastError = "NOIP mode animation: " .. tostring(err)
+            return
+        end
+        state.noIpModeSends = (state.noIpModeSends or 0) + 1
+        task.wait(0.2)
+    end
+end
+
 task.spawn(function()
     while state.active do
         local ok, err = pcall(function()
+            local localMode = readGroupMode()
+            if localMode ~= noIpLastMode then
+                noIpLastMode = localMode
+                task.spawn(noIpPlayMode, localMode)
+            end
+            for _, peer in ipairs(Players:GetPlayers()) do
+                if noIpNames[peer.Name] then
+                    local char = peer.Character
+                    local humanoid = char and char:FindFirstChildOfClass("Humanoid")
+                    local animator = humanoid and humanoid:FindFirstChildOfClass("Animator")
+                    if animator then
+                        local wave, point, cheer = false, false, false
+                        for _, track in ipairs(animator:GetPlayingAnimationTracks()) do
+                            local id = track.Animation and track.Animation.AnimationId
+                            if id == NOIP_WAVE then wave = true end
+                            if id == NOIP_POINT then point = true end
+                            if id == NOIP_CHEER then cheer = true end
+                        end
+                        local receivedMode
+                        if cheer and wave and not point then receivedMode = "OFF" end
+                        if cheer and point and not wave then receivedMode = "ON" end
+                        if receivedMode and receivedMode ~= noIpLastMode then
+                            noIpLastMode = receivedMode
+                            writefile(modeFile, receivedMode)
+                            state.noIpModeReceives =
+                                (state.noIpModeReceives or 0) + 1
+                        end
+                    end
+                end
+            end
+        end)
+        if not ok then state.lastError = "NOIP mode: " .. tostring(err) end
+        task.wait(0.1)
+    end
+end)
+
+task.spawn(function()
+    while state.active do
+        local ok, err = pcall(function()
+            noIpUpdateBusyBeacon()
             local nowMs = noIpNowMs()
             local t = tree()
             if state.mode ~= "ON" or t ~= nil
@@ -851,21 +959,38 @@ task.spawn(function()
                 end
                 noIpEmitAtMs = nil
             else
+                local signalable, busy = 0, state.marketBusy
                 for _, peer in ipairs(Players:GetPlayers()) do
                     if noIpNames[peer.Name] then
                         local char = peer.Character
                         local humanoid = char and char:FindFirstChildOfClass("Humanoid")
                         local animator = humanoid and humanoid:FindFirstChildOfClass("Animator")
                         if animator then
+                            signalable += 1
                             local wave, point = false, false
                             for _, track in ipairs(animator:GetPlayingAnimationTracks()) do
                                 local id = track.Animation and track.Animation.AnimationId
                                 if id == NOIP_WAVE then wave = true end
                                 if id == NOIP_POINT then point = true end
                             end
+                            if wave and not point then
+                                noIpWaveOnlySince[peer.Name] =
+                                    noIpWaveOnlySince[peer.Name] or nowMs
+                                if nowMs - noIpWaveOnlySince[peer.Name] >= 2000 then
+                                    busy = true
+                                end
+                            else
+                                noIpWaveOnlySince[peer.Name] = nil
+                            end
                             if wave and point then noIpAcceptSignal(nowMs) end
                         end
                     end
+                end
+                noIpBusy = busy
+                if busy and noIpPlan then
+                    noIpPlan = nil
+                    state.plan = nil
+                    noIpNextAllowedAtMs = 0
                 end
                 if noIpPlan and nowMs > noIpPlan.atMs + 500 then
                     noIpPlan = nil
@@ -875,7 +1000,7 @@ task.spawn(function()
                     and nowMs >= state.treeGoneAtMs + 5000
                 local emptyReady = type(state.noTreeSinceMs) == "number"
                     and nowMs >= state.noTreeSinceMs + 60000
-                if not noIpPlan and not state.rejoining
+                if not busy and signalable > 0 and not noIpPlan and not state.rejoining
                     and nowMs >= noIpNextAllowedAtMs
                     and (treeGoneReady or emptyReady) then
                     if not noIpEmitAtMs then
@@ -885,10 +1010,10 @@ task.spawn(function()
                     end
                     if nowMs >= noIpEmitAtMs then
                         local grid = noIpEmitAtMs - NOIP_EMIT_OFFSET_MS
-                        if nowMs <= grid + 450 then
+                        if nowMs <= grid + 900 then
                             noIpEmitAtMs = nil
                             noIpNextAllowedAtMs = nowMs + 10000
-                            task.spawn(noIpPlaySignal, grid)
+                            task.spawn(noIpPlaySignal)
                         else
                             noIpEmitAtMs = nil
                         end
@@ -900,6 +1025,10 @@ task.spawn(function()
         end)
         if not ok then state.lastError = "NOIP: " .. tostring(err) end
         task.wait(0.1)
+    end
+    if noIpBusyTrack then
+        noIpBusyTrack:Stop(0.05)
+        noIpBusyAnimation:Destroy()
     end
 end)
 
@@ -947,7 +1076,7 @@ local function report()
         and ready == #ALL_ACCOUNTS
     state.partialMining = ownMinerReady and not fullGroupReady
     state.mineAllowed = ownMinerReady
-    local nowMs = os.clock() * 1000 + (state.coordinatorOffsetMs or 0)
+    local nowMs = workspace:GetServerTimeNow() * 1000
     if t ~= nil and not state.sawTreeThisJob then
         state.sawTreeThisJob = true
         state.treeSeenAtMs = nowMs
@@ -1069,9 +1198,18 @@ local function saveStatus()
                 and itemData["God Axe"].mojoCost,
             pickupAttempts = state.pickupAttempts, purchases = state.purchases,
             axesCrafted = state.axesCrafted, meatEaten = state.meatEaten,
-            marketBusy = state.marketBusy, marketDone = state.marketDone,
+            marketBusy = state.marketBusy, marketPending = state.marketPending,
+            marketDone = state.marketDone,
             marketBought = state.marketBought, marketSpent = state.marketSpent,
             marketRecipient = state.marketRecipient,
+            marketPayloads = state.marketPayloads,
+            marketSellerPayloads = state.marketSellerPayloads,
+            marketLastSellerId = state.marketLastSellerId,
+            marketQueryTargetUserId = state.marketQueryTargetUserId,
+            marketWalletCoins = state.marketWalletCoins,
+            marketScriptVersion = state.marketScriptVersion,
+            marketDirectMoves = state.marketDirectMoves,
+            marketNeedsRejoin = state.marketNeedsRejoin,
             rebirthEnabled = rebirthEnabled(player.Name, cfg),
             marketEnabled = coinTransferEnabled(player.Name, cfg),
             marketThreshold = cfg.coinTransfer.threshold,
@@ -1101,6 +1239,9 @@ local function saveStatus()
             teleportStaggerSeconds = USER_CONFIG.teleportStaggerSeconds or 0,
             rejoinTimerVersion = state.rejoinTimerVersion,
             noIpSignals = state.noIpSignals,
+            noIpClockFallbacks = state.noIpClockFallbacks,
+            noIpModeSends = state.noIpModeSends,
+            noIpModeReceives = state.noIpModeReceives,
             rejoinSkippedTree = state.rejoinSkippedTree,
             lastError = state.lastError,
         }))
@@ -1112,7 +1253,7 @@ local function attemptRejoin(plan)
         state.plan = nil
         return
     end
-    local nowMs = os.clock() * 1000 + (state.coordinatorOffsetMs or 0)
+    local nowMs = workspace:GetServerTimeNow() * 1000
     if nowMs > plan.atMs + 500 then
         state.stalePlanSkipped = (state.stalePlanSkipped or 0) + 1
         state.plan = nil
@@ -1132,7 +1273,7 @@ local function attemptRejoin(plan)
     state.rejoining = true
     state.phase = "rejoining VIP"
     state.rejoinAttempts += 1
-    state.kickAtMs = os.clock() * 1000 + (state.coordinatorOffsetMs or 0)
+    state.kickAtMs = workspace:GetServerTimeNow() * 1000
     state.kickDriftMs = state.kickAtMs - plan.atMs
     local ok, err = pcall(function()
         if tree() ~= nil then
@@ -1156,7 +1297,7 @@ local function attemptRejoin(plan)
         -- this Lua VM before it could call Teleport.
         task.wait(USER_CONFIG.postKickWaitSeconds
             + index * (USER_CONFIG.teleportStaggerSeconds or 0))
-        state.teleportAtMs = os.clock() * 1000 + (state.coordinatorOffsetMs or 0)
+        state.teleportAtMs = workspace:GetServerTimeNow() * 1000
         state.phase = "teleport requested"
         saveStatus()
         TeleportService:Teleport(game.PlaceId, player, nil)
@@ -1176,20 +1317,20 @@ local function scheduleRejoin(plan)
     if not plan or not state.coordinatorOffsetMs then return end
     local key = rejoinPlanKey(plan)
     if state.lastAttemptedPlanKey == key then return end
-    if os.clock() * 1000 + state.coordinatorOffsetMs > plan.atMs + 500 then
+    if workspace:GetServerTimeNow() * 1000 > plan.atMs + 500 then
         state.stalePlanSkipped = (state.stalePlanSkipped or 0) + 1
         state.plan = nil
         return
     end
     if state.scheduledRejoinKey == key then return end
     state.scheduledRejoinKey = key
-    state.planReceivedAtMs = os.clock() * 1000 + state.coordinatorOffsetMs
+    state.planReceivedAtMs = workspace:GetServerTimeNow() * 1000
     state.plannedKickAtMs = plan.atMs
     -- A separate timer keeps each Kick aligned to the animation plan.
     task.spawn(function()
         while state.active and state.scheduledRejoinKey == key do
             local remaining = plan.atMs
-                - (os.clock() * 1000 + (state.coordinatorOffsetMs or 0))
+                - (workspace:GetServerTimeNow() * 1000)
             if remaining <= 0 then break end
             task.wait(math.min(remaining / 1000, 0.05))
         end
@@ -1342,7 +1483,7 @@ task.spawn(function()
             scheduleRejoin(plan)
             plan = state.plan
             if plan and state.coordinatorOffsetMs
-                and os.clock() * 1000 + state.coordinatorOffsetMs >= plan.atMs then
+                and workspace:GetServerTimeNow() * 1000 >= plan.atMs then
                 attemptRejoin(plan)
             end
         end)
@@ -1810,7 +1951,7 @@ task.spawn(function()
 	wishLabel.Font = Enum.Font.GothamBold
 	wishLabel.TextSize = 13
 	wishLabel.TextColor3 = Color3.fromRGB(255, 222, 112)
-	wishLabel.Text = "Tổng Wish: đang đọc..."
+	wishLabel.Text = "Wish thực có: đang đọc..."
 	wishLabel.Parent = frame
 	Instance.new("UICorner", wishLabel).CornerRadius = UDim.new(0, 6)
 
@@ -1823,7 +1964,8 @@ task.spawn(function()
 	bagLabel.Font = Enum.Font.GothamBlack
 	bagLabel.TextSize = 13
 	bagLabel.TextColor3 = Color3.fromRGB(195, 195, 205)
-	bagLabel.Text = "STAR BAG: đang đọc..."
+	bagLabel.Text = ""
+	bagLabel.Visible = false
 	bagLabel.Parent = frame
 	Instance.new("UICorner", bagLabel).CornerRadius = UDim.new(0, 6)
 	local bagStroke = Instance.new("UIStroke")
@@ -1873,14 +2015,13 @@ task.spawn(function()
 	local GROUP_FILE = "Minhduc_Tree_Group_Mode.txt"
 	local TREE_CONFIG_FILE = "Minhduc_Tree_Config.json"
 	local WISH_SETTINGS_FILE = "Minhduc_Tree_Settings.json"
-	local WISH_CACHE_PREFIX = "Minhduc_Tree_Wish_"
 	local BAG_CACHE_PREFIX = "Minhduc_Tree_StarBag_"
-	local WISH_STATUS_PREFIX = "MinhducTree_Status_"
 	local wishAccounts = {}
 	local autoWishEnabled = false
 	local autoWishThreshold = math.huge
 	local wishSendInterval = 0.5
-	local totalWishes, knownWishes = 0, 0
+	local availableWishes, knownAvailable = 0, 0
+	local wishUtil
 	local lastWishRefresh = -100
 	local lastBagRefresh = -100
 	local function readStatFile(file, name, field)
@@ -1921,69 +2062,64 @@ task.spawn(function()
 			end
 		end
 		if #wishAccounts == 0 then
-			wishLabel.Text = "Tổng Wish: chờ danh sách acc"
+			wishLabel.Text = "Wish thực có: chờ danh sách acc"
 			return
 		end
-		local total, known = 0, 0
+		local available, availableKnown = 0, 0
 		for _, name in ipairs(wishAccounts) do
-			local statusWish, statusAt = readStatFile(
-				WISH_STATUS_PREFIX .. name .. ".json", name, "wishes")
-			local cacheWish, cacheAt = readStatFile(
-				WISH_CACHE_PREFIX .. name .. ".json", name, "wishes")
-			if name == Player.Name and statusWish ~= nil
-				and statusAt >= (cacheAt or 0) and statusWish ~= cacheWish
-				and type(writefile) == "function" then
-				pcall(writefile, WISH_CACHE_PREFIX .. name .. ".json",
-					HttpService:JSONEncode({player = name, wishes = statusWish, at = statusAt}))
-			end
-			local value = statusWish
-			if cacheWish ~= nil and (statusWish == nil or cacheAt > statusAt) then
-				value = cacheWish
-			end
-			if value ~= nil then
-				total += value
-				known += 1
+			local current, currentAt = readStatFile(
+				"Minhduc_AutoWish_Status_" .. name .. ".json", name, "wishes")
+			if current ~= nil and workspace:GetServerTimeNow() - currentAt <= 15 then
+				available += current
+				availableKnown += 1
 			end
 		end
-		wishLabel.Text = string.format("Tổng Wish: %d (%d/%d)",
-			total, known, #wishAccounts)
-		totalWishes, knownWishes = total, known
+		wishLabel.Text = string.format("Wish thực có: %d (%d/%d)",
+			available, availableKnown, #wishAccounts)
+		availableWishes, knownAvailable = available, availableKnown
+	end
+	local function ownStarBagCount()
+		if not wishUtil then
+			local ok, result = pcall(function()
+				return require(ReplicatedStorage.Modules.util.gameUtil)
+			end)
+			if ok then wishUtil = result end
+		end
+		if not wishUtil or type(wishUtil.skinData) ~= "table" then return nil end
+		local ok, ids = pcall(function()
+			return require(ReplicatedStorage.Modules.data.skinIDS)
+		end)
+		local id = ok and type(ids) == "table" and ids["Wishing Star Bag"]
+		if type(id) ~= "number" then return nil end
+		local count = 0
+		for _, skin in pairs(wishUtil.skinData) do
+			if type(skin) == "table" and tonumber(skin.itemId) == id then
+				count += 1
+			end
+		end
+		return count
 	end
 	local function refreshStarBags()
 		if os.clock() - lastBagRefresh < 4 then return end
 		lastBagRefresh = os.clock()
-		local total, known, own = 0, 0, 0
-		for _, name in ipairs(wishAccounts) do
-			local statusCount, statusAt = readStatFile(
-				WISH_STATUS_PREFIX .. name .. ".json", name, "starBagCount")
-			local cacheCount, cacheAt = readStatFile(
-				BAG_CACHE_PREFIX .. name .. ".json", name, "starBagCount")
-			if name == Player.Name and statusCount ~= nil
-				and statusAt >= (cacheAt or 0) and statusCount ~= cacheCount
-				and type(writefile) == "function" then
-				pcall(writefile, BAG_CACHE_PREFIX .. name .. ".json",
-					HttpService:JSONEncode({player = name,
-						starBagCount = statusCount, at = statusAt}))
-			end
-			local value = statusCount
-			if cacheCount ~= nil and (statusCount == nil or cacheAt > statusAt) then
-				value = cacheCount
-			end
-			if value ~= nil then
-				total += value
-				known += 1
-				if name == Player.Name then own = value end
+		local own = ownStarBagCount()
+		if own ~= nil then
+			local old = readStatFile(
+				BAG_CACHE_PREFIX .. Player.Name .. ".json", Player.Name, "starBagCount")
+			if old ~= own and type(writefile) == "function" then
+				pcall(writefile, BAG_CACHE_PREFIX .. Player.Name .. ".json",
+					HttpService:JSONEncode({player = Player.Name,
+						starBagCount = own, at = workspace:GetServerTimeNow()}))
 			end
 		end
-		bagLabel.Text = string.format("STAR BAG: %d | acc này: %d", total, own)
-		if known < #wishAccounts then
-			bagLabel.Text ..= string.format(" (%d/%d)", known, #wishAccounts)
+		local found = own ~= nil and own > 0
+		bagLabel.Visible = found
+		frame.Size = UDim2.fromOffset(218, found and 196 or 160)
+		if found then
+			bagLabel.Text = string.format("STAR BAG CỦA BẠN: %d", own)
+			bagLabel.BackgroundColor3 = Color3.fromRGB(255, 215, 72)
+			bagLabel.TextColor3 = Color3.fromRGB(46, 22, 0)
 		end
-		local found = total > 0
-		bagLabel.BackgroundColor3 = found
-			and Color3.fromRGB(255, 215, 72) or Color3.fromRGB(38, 40, 50)
-		bagLabel.TextColor3 = found
-			and Color3.fromRGB(46, 22, 0) or Color3.fromRGB(195, 195, 205)
 		bagStroke.Enabled = found
 	end
 	local function readTreeConfig()
@@ -2034,22 +2170,22 @@ task.spawn(function()
 		if ok then getgenv().AutoTreeChrisGroupMode = mode end
 		return ok
 	end
-	local wishUtil
 	local wishSent = 0
 	local lastEmptyCheck = -100
 	local lastWishStatusWrite = -100
 	local function ownWishes()
-		if not wishUtil then
-			local modules = ReplicatedStorage:FindFirstChild("Modules")
-			local util = modules and modules:FindFirstChild("util")
-			local module = util and util:FindFirstChild("gameUtil")
-			if module then
-				local ok, result = pcall(require, module)
-				if ok then wishUtil = result end
-			end
-		end
-		local data = wishUtil and wishUtil.Data
-		return data and type(data.wishes) == "number" and data.wishes or nil
+		-- The tree-award notice arrives first; UpdateWishingStar then changes
+		-- Amount.Text. Count only this server-updated spendable balance.
+		local gui = PlayerGui:FindFirstChild("MainGui")
+		local panels = gui and gui:FindFirstChild("Panels")
+		local star = panels and panels:FindFirstChild("WishingStar")
+		local showcase = star and star:FindFirstChild("Showcase")
+		local wishes = showcase and showcase:FindFirstChild("Wishes")
+		local amount = wishes and wishes:FindFirstChild("Amount")
+		local text = amount and amount.Text
+		if type(text) ~= "string" then return nil end
+		local digits = text:match("^([%d,]+)%s+WISH")
+		return digits and tonumber((digits:gsub(",", ""))) or nil
 	end
 	local function nearWishingStar()
 		local star = workspace:FindFirstChild("Wishing Star")
@@ -2065,7 +2201,7 @@ task.spawn(function()
 		if #wishAccounts == 0 then return false end
 		local now = workspace:GetServerTimeNow()
 		for _, name in ipairs(wishAccounts) do
-			local file = WISH_STATUS_PREFIX .. name .. ".json"
+			local file = "Minhduc_AutoWish_Status_" .. name .. ".json"
 			if type(isfile) ~= "function" or type(readfile) ~= "function"
 				or not isfile(file) then return false end
 			local ok, status = pcall(function()
@@ -2081,14 +2217,22 @@ task.spawn(function()
 	end
 	local function autoWishStep()
 		if not autoWishEnabled then return end
+		local remaining = ownWishes()
+		if type(writefile) == "function"
+			and os.clock() - lastWishStatusWrite >= 5 then
+			lastWishStatusWrite = os.clock()
+			pcall(writefile, "Minhduc_AutoWish_Status_" .. Player.Name .. ".json",
+				HttpService:JSONEncode({player = Player.Name,
+					at = workspace:GetServerTimeNow(), wishes = remaining,
+					mode = readGroupMode(), nearStar = nearWishingStar(), sent = wishSent}))
+		end
 		if readGroupMode() == "ON" then
-			if knownWishes == #wishAccounts and #wishAccounts > 0
-				and totalWishes >= autoWishThreshold then
+			if knownAvailable == #wishAccounts and #wishAccounts > 0
+				and availableWishes >= autoWishThreshold then
 				writeGroupMode("OFF")
 			end
 			return
 		end
-		local remaining = ownWishes()
 		if remaining and remaining > 0 and nearWishingStar() then
 			local remote = ReplicatedStorage:FindFirstChild("ByteNetReliable")
 			if remote and typeof(buffer) == "table" then
@@ -2099,15 +2243,9 @@ task.spawn(function()
 			end
 		elseif remaining == 0 and os.clock() - lastEmptyCheck >= 4 then
 			lastEmptyCheck = os.clock()
-			if allWishesSpent() then writeGroupMode("ON") end
-		end
-		if type(writefile) == "function"
-			and os.clock() - lastWishStatusWrite >= 5 then
-			lastWishStatusWrite = os.clock()
-			pcall(writefile, "Minhduc_AutoWish_Status_" .. Player.Name .. ".json",
-				HttpService:JSONEncode({player = Player.Name,
-					at = workspace:GetServerTimeNow(), wishes = remaining,
-					nearStar = nearWishingStar(), sent = wishSent}))
+			if allWishesSpent() then
+				writeGroupMode("ON")
+			end
 		end
 	end
 	task.spawn(function()
@@ -2268,6 +2406,7 @@ local MARKET_SOURCE = [====[
 -- Loaded by auto_tree_chris.lua on each account. Market purchases are tied to
 -- the verified Roblox userId, itemId, listing price, and fresh listingId.
 return function(state)
+    state.marketScriptVersion = 9
     local Players = game:GetService("Players")
     local RS = game:GetService("ReplicatedStorage")
     local TweenService = game:GetService("TweenService")
@@ -2279,16 +2418,31 @@ return function(state)
     local PRICE_TENTHS = 100000 -- 10,000 Coins for one Gold
     local PRICE = 10000
     local pendingFile = "Minhduc_Market_Pending_" .. player.Name .. ".txt"
+    local ledgerFile = "Minhduc_Market_Ledger_" .. player.Name .. ".json"
+    -- A VIP can return to the same JobId after a synchronized Kick.
+    -- A fresh script session, rather than a new JobId, unlocks the transfer.
+    local sessionToken = game.JobId .. ":" .. HttpService:GenerateGUID(false)
     local packets = require(RS.Modules.util.packets)
     local gameUtil = require(RS.Modules.util.gameUtil)
     local itemData = require(RS.Modules.data.itemData)
     local itemIDS = require(RS.Modules.data.itemIDS)
     local inbox = {}
     local listening = false
+    local lastMarketAttemptAt = -math.huge
+    local lastWalletAuditAt = -math.huge
+    local retryOnlyAfterNewSession = false
+    local marketStartedAt = os.clock()
+    local nameHash = 0
+    for i = 1, #player.Name do
+        nameHash = (nameHash * 31 + player.Name:byte(i)) % 1009
+    end
+    local firstAttemptDelay = (nameHash % 10) * 1.2
 
     local function running()
         return state.active and state.mode == "ON"
             and not state.rejoining and not state.rebirthBusy
+            and not state.marketDone
+            and gameUtil.Data and type(gameUtil.Data.coins) == "number"
     end
 
     local function pendingJob()
@@ -2324,7 +2478,15 @@ return function(state)
         if listening then return end
         listening = true
         packets.MarketPayload.listen(function(payload)
-            if state.active then inbox[#inbox + 1] = payload end
+            if state.active then
+                inbox[#inbox + 1] = payload
+                state.marketPayloads = (state.marketPayloads or 0) + 1
+                if payload.seller then
+                    state.marketSellerPayloads =
+                        (state.marketSellerPayloads or 0) + 1
+                    state.marketLastSellerId = payload.seller.userId
+                end
+            end
         end)
     end
 
@@ -2341,15 +2503,25 @@ return function(state)
             end
             task.wait(0.1)
         end
-        return nil, field .. " response timed out"
+        return nil, field .. (running() and " response timed out"
+            or " request stopped before response")
     end
 
     local function sellerListing(sellerId)
-        local seller, err = awaitPayload("seller", function()
-            packets.MarketRequest.send({browse = {
-                skip = 0, query = tostring(sellerId), sort = 1, listingType = 3,
-            }})
-        end, 6, function(value) return tonumber(value.userId) == sellerId end)
+        state.marketQueryTargetUserId = sellerId
+        local seller, err
+        for attempt = 1, 3 do
+            seller, err = awaitPayload("seller", function()
+                packets.MarketRequest.send({browse = {
+                    skip = 0, query = tostring(sellerId), sort = 1,
+                    listingType = 3,
+                }})
+            end, 8, function(value)
+                return tonumber(value.userId) == sellerId
+            end)
+            if seller or not running() then break end
+            task.wait(0.5 + attempt * 0.5)
+        end
         if not seller then return nil, err end
         for _, listing in ipairs(seller.listings or {}) do
             if listing.itemId == GOLD_ID and listing.listingType == 1
@@ -2369,10 +2541,35 @@ return function(state)
         if not wallets then return nil, err end
         for _, wallet in ipairs(wallets) do
             if wallet.assetType == 0 and wallet.itemId == 0 then
+                state.marketWalletCoins = wallet.spendable or 0
                 return wallet.spendable or 0
             end
         end
+        state.marketWalletCoins = 0
         return 0
+    end
+
+    local function recordPurchase(spent, sellerId)
+        if type(readfile) ~= "function" or type(writefile) ~= "function" then
+            return
+        end
+        local ledger = {player = player.Name, goldBought = 0, coinsSent = 0}
+        if type(isfile) == "function" and isfile(ledgerFile) then
+            local ok, previous = pcall(function()
+                return HttpService:JSONDecode(readfile(ledgerFile))
+            end)
+            if ok and type(previous) == "table"
+                and previous.player == player.Name then
+                ledger.goldBought = tonumber(previous.goldBought) or 0
+                ledger.coinsSent = tonumber(previous.coinsSent) or 0
+            end
+        end
+        ledger.goldBought += math.floor(spent / PRICE)
+        ledger.coinsSent += spent
+        ledger.sellerUserId = sellerId
+        ledger.goldPrice = PRICE
+        ledger.at = workspace:GetServerTimeNow()
+        pcall(writefile, ledgerFile, HttpService:JSONEncode(ledger))
     end
 
     local function pressPlay()
@@ -2427,7 +2624,38 @@ return function(state)
             AgentCanJump = true, AgentJumpHeight = 25,
         })
         local ok = pcall(function() path:ComputeAsync(root.Position, destination) end)
-        if not ok or path.Status ~= Enum.PathStatus.Success then return false end
+        if not ok or path.Status ~= Enum.PathStatus.Success then
+            local start = root.Position
+            local distance = (start - destination).Magnitude
+            if distance > 220 then return false end
+            local steps = math.ceil(distance / 20)
+            local cruiseY = math.max(start.Y, destination.Y) + 4
+            for i = 1, steps do
+                if not running() then return false end
+                root = rootPart()
+                if not root then return false end
+                local point = start:Lerp(destination, i / steps)
+                if i < steps then
+                    point = Vector3.new(point.X, cruiseY, point.Z)
+                end
+                local segment = (root.Position - point).Magnitude
+                local tween = TweenService:Create(root,
+                    TweenInfo.new(math.max(0.1, segment / 12), Enum.EasingStyle.Linear),
+                    {CFrame = CFrame.new(point)})
+                state.movementTween = tween
+                tween:Play()
+                tween.Completed:Wait()
+                task.wait(0.15)
+                if (root.Position - point).Magnitude > 8 then return false end
+            end
+            state.movementTween = nil
+            root = rootPart()
+            if root and (root.Position - destination).Magnitude < 9 then
+                state.marketDirectMoves = (state.marketDirectMoves or 0) + 1
+                return true
+            end
+            return false
+        end
         for _, waypoint in ipairs(path:GetWaypoints()) do
             if not running() then return false end
             root = rootPart()
@@ -2472,6 +2700,33 @@ return function(state)
                 return market
             end
         end
+    end
+
+    local function approachExistingMarket(maxDistance)
+        local root = rootPart()
+        if not root then return nil end
+        local best, bestDistance
+        for _, market in ipairs(CollectionService:GetTagged("Market")) do
+            if market:GetAttribute("EntityID") then
+                local distance = (market:GetPivot().Position - root.Position).Magnitude
+                if distance <= maxDistance
+                    and (not bestDistance or distance < bestDistance) then
+                    best, bestDistance = market, distance
+                end
+            end
+        end
+        if not best then return nil end
+        if bestDistance < 35 then return best end
+        local center = best:GetPivot().Position
+        local direction = root.Position - center
+        if direction.Magnitude < 1 then direction = Vector3.new(1, 0, 0) end
+        local approach = center + direction.Unit * 12
+        local ground = groundAt(approach)
+        if not ground or not tweenTo(ground + Vector3.new(0, 3, 0)) then
+            return nil
+        end
+        root = rootPart()
+        return root and nearbyMarket(root) or nil
     end
 
     local function placementCandidates()
@@ -2542,11 +2797,15 @@ return function(state)
         if not root then return nil, "character missing" end
         local existing = nearbyMarket(root)
         if existing then return existing end
+        existing = approachExistingMarket(350)
+        if existing then return existing end
         if not leaveSpawnArea() then return nil, "cannot walk out of spawn" end
         local candidates = placementCandidates()
-        if #candidates == 0 then return nil, "no valid Market position" end
+        if #candidates == 0 then
+            return approachExistingMarket(1200), "no valid Market position"
+        end
         local crafted, err = craftMarket()
-        if not crafted then return nil, err end
+        if not crafted then return approachExistingMarket(1200), err end
         for i = 1, math.min(#candidates, 8) do
             if not running() then return nil, "market transfer stopped" end
             local candidate = candidates[i]
@@ -2575,7 +2834,7 @@ return function(state)
                 end
             end
         end
-        return nil, "Market placement not confirmed"
+        return approachExistingMarket(1200), "Market placement not confirmed"
     end
 
     local function depositCoins(amount, beforeWallet)
@@ -2633,6 +2892,7 @@ return function(state)
                 local spent = wallet - nextWallet
                 state.marketSpent += spent
                 state.marketBought += math.floor(spent / PRICE)
+                recordPurchase(spent, sellerId)
                 wallet = nextWallet
                 failures = 0
             else
@@ -2665,8 +2925,16 @@ return function(state)
                     state.lastError = "market balance check: " .. tostring(reason)
                 end
             else
-                savePending(game.JobId)
+                savePending(sessionToken)
                 state.lastError = "market: " .. tostring(reason)
+                local message = tostring(reason)
+                if message:find("Market placement", 1, true)
+                    or message:find("Market position", 1, true)
+                    or message:find("cannot walk out of spawn", 1, true)
+                    or message:find("no valid Market", 1, true) then
+                    retryOnlyAfterNewSession = true
+                    state.marketNeedsRejoin = true
+                end
             end
         end
         local ok, reason = pcall(function()
@@ -2679,8 +2947,6 @@ return function(state)
             end
             local spawned, spawnError = pressPlay()
             if not spawned then error(spawnError) end
-            local listing, listingError = sellerListing(sellerId)
-            if not listing then error(listingError) end
             local market, placeError = placeMarket()
             if not market then error(placeError) end
             local root = rootPart()
@@ -2692,23 +2958,30 @@ return function(state)
             task.wait(0.5)
             local wallet, walletError = walletCoins()
             if not wallet then error(walletError) end
-            local coins = math.floor(gameUtil.Data.coins or 0)
-            local availableCoins = math.max(0, coins - marketCfg.reserve)
-            local canBuy = math.min(math.floor((wallet + availableCoins) / PRICE),
-                listing.quantity)
-            local neededDeposit = math.ceil(math.max(0, canBuy * PRICE - wallet))
-            if neededDeposit > 0 then
-                wallet, walletError = depositCoins(neededDeposit, wallet)
+            local listing, listingError = sellerListing(sellerId)
+            if not listing then error(listingError) end
+            if not gameUtil.Data or type(gameUtil.Data.coins) ~= "number" then
+                error("Coin data is not ready")
+            end
+            local coins = math.floor(gameUtil.Data.coins)
+            local deficit = math.max(0, marketCfg.reserve - coins)
+            if deficit > 0 and wallet >= deficit then
+                local withdrawn, withdrawError = withdrawCoins(deficit)
+                if not withdrawn then error(withdrawError) end
+                wallet -= deficit
+                coins = math.floor(gameUtil.Data.coins or 0)
+            end
+            local surplus = math.max(0, coins - marketCfg.reserve)
+            if surplus > 0 then
+                wallet, walletError = depositCoins(surplus, wallet)
                 if not wallet then error(walletError) end
             end
-            local remainder = wallet
-            if canBuy > 0 then
-                local purchased, purchaseError, finalWallet = purchaseAll(wallet, sellerId)
+            if wallet >= PRICE then
+                local purchased, purchaseError = purchaseAll(wallet, sellerId)
                 if not purchased then error(purchaseError) end
-                remainder = finalWallet
             end
-            local withdrawn, withdrawError = withdrawCoins(remainder)
-            if not withdrawn then error(withdrawError) end
+            -- The sub-10,000 remainder stays in the Market wallet and joins
+            -- future deposits; the pocket keeps exactly the configured reserve.
         end)
         finish(ok, reason)
     end
@@ -2725,20 +2998,37 @@ return function(state)
             local cfg = state.getConfig()
             local marketCfg = cfg.coinTransfer
             local saved = pendingJob()
-            local coins = gameUtil.Data and (gameUtil.Data.coins or 0)
-            if not state.coinTransferEnabled(player.Name, cfg)
-                or (coins and coins < marketCfg.threshold) then
+            local coins = gameUtil.Data and gameUtil.Data.coins
+            local enabled = state.coinTransferEnabled(player.Name, cfg)
+            if not enabled then
                 if saved then savePending(nil) end
                 getgenv().AutoTreeChrisMarketPending = false
                 saved = nil
             end
-            if not saved and state.coinTransferEnabled(player.Name, cfg)
-                and coins and coins >= marketCfg.threshold then
-                savePending(game.JobId)
-                saved = game.JobId
+            if not saved and enabled and coins
+                and coins >= marketCfg.threshold then
+                savePending(sessionToken)
+                saved = sessionToken
+                lastMarketAttemptAt = os.clock()
+            elseif not saved and enabled and coins
+                and coins < marketCfg.threshold and running()
+                and os.clock() - lastWalletAuditAt >= 60 then
+                -- Recover Coins left in the Market wallet by an interrupted
+                -- deposit, even if the pocket balance fell below 50,000.
+                lastWalletAuditAt = os.clock()
+                local wallet = walletCoins()
+                if wallet and wallet >= PRICE then
+                    savePending("wallet-recovery")
+                    saved = "wallet-recovery"
+                end
             end
             state.marketPending = saved ~= nil
-            if saved and saved ~= game.JobId and running() and not state.marketBusy then
+            if saved and running() and not state.marketBusy
+                and not retryOnlyAfterNewSession
+                and os.clock() - marketStartedAt >= firstAttemptDelay
+                and (saved ~= sessionToken
+                    or os.clock() - lastMarketAttemptAt >= 20) then
+                lastMarketAttemptAt = os.clock()
                 transfer(cfg)
             end
         end)
