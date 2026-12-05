@@ -1,7 +1,10 @@
-
+-- Minhduc Christmas tree farm: 12 accounts on one VIP.
+-- Rejoin signals use replicated character animations and server time.
+-- Edit CONFIG below; this file does not change the existing 19-account farm.
 local CONFIG = {
     vipOwnerId = 1158349421, -- workspace:GetAttribute("isVip") for SsugarSha's VIP
     lootPlayer = "Jupiterjoker2077",
+    coordination = "same-server animations", -- no Node coordinator or IP
     coinTransfer = {
         enabled = true,
         threshold = 50000,
@@ -96,7 +99,7 @@ pcall(function()
     if type(setfpscap) == "function" then setfpscap(40) end
 end)
 
-local url = "http://127.0.0.1:28440"
+local crossMachine = true
 local treeName = "Ancient Christmas Tree"
 local modeFile = "Minhduc_Tree_Group_Mode.txt"
 local STAR = "Jupiterjoker2077"
@@ -190,7 +193,6 @@ state.rebirthEnabled = rebirthEnabled
 state.coinTransferEnabled = coinTransferEnabled
 state.coinRecipient = coinRecipient
 local lastTreePos = Vector3.new(-1817.5, -142, 568.9)
-local requestFn = request or http_request or (http and http.request) or (syn and syn.request)
 local packets, clock, gameUtil, itemData, itemIDS
 local lastEquip = -100
 local lastAxeUnlockAttempt = -100
@@ -209,9 +211,6 @@ local bootstrap = [[
     task.spawn(function()
         repeat task.wait(0.5) until game:IsLoaded()
             and game:GetService("Players").LocalPlayer
-        pcall(function()
-            loadstring(game:HttpGet("http://127.0.0.1:28429/mcp.lua"))()
-        end)
         pcall(function()
             loadstring(readfile("Minhduc_Tree_Loader.lua"))()
         end)
@@ -775,6 +774,135 @@ local function pickup()
     end
 end
 
+-- Same-server signaling. The character animations replicate through Roblox;
+-- the local workspace files and external Node coordinator are not used.
+local NOIP_WAVE = "rbxassetid://507770239"
+local NOIP_POINT = "rbxassetid://507770453"
+local NOIP_PERIOD_MS = 3000
+local NOIP_EMIT_OFFSET_MS = 250
+local NOIP_KICK_OFFSET_MS = 2700
+local noIpPlan
+local noIpEmitAtMs
+local noIpNextAllowedAtMs = 0
+local noIpNames = {}
+for _, name in ipairs(ALL_ACCOUNTS) do noIpNames[name] = true end
+
+local function noIpNowMs()
+    return workspace:GetServerTimeNow() * 1000
+end
+
+local function noIpAcceptSignal(nowMs)
+    if state.mode ~= "ON" or workspace:GetAttribute("isVip") ~= VIP_OWNER_ID
+        or tree() ~= nil then return end
+    local grid = math.floor(nowMs / NOIP_PERIOD_MS) * NOIP_PERIOD_MS
+    local atMs = grid + NOIP_KICK_OFFSET_MS
+    if atMs - nowMs < 350 then return end
+    if noIpPlan and noIpPlan.atMs <= atMs then return end
+    noIpPlan = {sourceJob = game.JobId, atMs = atMs,
+        teleportAtMs = atMs + 10000, reason = "noIpAnimation"}
+    noIpNextAllowedAtMs = atMs + 60000
+    noIpEmitAtMs = nil
+    state.noIpSignals = (state.noIpSignals or 0) + 1
+    state.plan = noIpPlan
+end
+
+local function noIpPlaySignal(grid)
+    local char = player.Character
+    local humanoid = char and char:FindFirstChildOfClass("Humanoid")
+    local animator = humanoid and humanoid:FindFirstChildOfClass("Animator")
+    if not animator then return false end
+    local waveAnim = Instance.new("Animation")
+    local pointAnim = Instance.new("Animation")
+    waveAnim.AnimationId = NOIP_WAVE
+    pointAnim.AnimationId = NOIP_POINT
+    local ok, err = pcall(function()
+        local wave = animator:LoadAnimation(waveAnim)
+        local point = animator:LoadAnimation(pointAnim)
+        wave.Priority = Enum.AnimationPriority.Idle
+        point.Priority = Enum.AnimationPriority.Idle
+        wave:Play(0.05, 0.2, 1)
+        task.wait(0.2)
+        if not state.active or state.mode ~= "ON" or tree() ~= nil then
+            wave:Stop(0.05)
+            return
+        end
+        point:Play(0.05, 0.2, 1)
+        noIpAcceptSignal(noIpNowMs())
+        task.wait(1.3)
+        wave:Stop(0.05)
+        point:Stop(0.05)
+    end)
+    waveAnim:Destroy()
+    pointAnim:Destroy()
+    if not ok then state.lastError = "NOIP animation: " .. tostring(err) end
+    return ok
+end
+
+task.spawn(function()
+    while state.active do
+        local ok, err = pcall(function()
+            local nowMs = noIpNowMs()
+            local t = tree()
+            if state.mode ~= "ON" or t ~= nil
+                or workspace:GetAttribute("isVip") ~= VIP_OWNER_ID then
+                if t ~= nil or state.mode ~= "ON" then
+                    noIpPlan = nil
+                    noIpNextAllowedAtMs = 0
+                end
+                noIpEmitAtMs = nil
+            else
+                for _, peer in ipairs(Players:GetPlayers()) do
+                    if noIpNames[peer.Name] then
+                        local char = peer.Character
+                        local humanoid = char and char:FindFirstChildOfClass("Humanoid")
+                        local animator = humanoid and humanoid:FindFirstChildOfClass("Animator")
+                        if animator then
+                            local wave, point = false, false
+                            for _, track in ipairs(animator:GetPlayingAnimationTracks()) do
+                                local id = track.Animation and track.Animation.AnimationId
+                                if id == NOIP_WAVE then wave = true end
+                                if id == NOIP_POINT then point = true end
+                            end
+                            if wave and point then noIpAcceptSignal(nowMs) end
+                        end
+                    end
+                end
+                if noIpPlan and nowMs > noIpPlan.atMs + 500 then
+                    noIpPlan = nil
+                end
+                local treeGoneReady = state.sawTreeThisJob
+                    and type(state.treeGoneAtMs) == "number"
+                    and nowMs >= state.treeGoneAtMs + 5000
+                local emptyReady = type(state.noTreeSinceMs) == "number"
+                    and nowMs >= state.noTreeSinceMs + 60000
+                if not noIpPlan and not state.rejoining
+                    and nowMs >= noIpNextAllowedAtMs
+                    and (treeGoneReady or emptyReady) then
+                    if not noIpEmitAtMs then
+                        local grid = math.ceil((nowMs - NOIP_EMIT_OFFSET_MS)
+                            / NOIP_PERIOD_MS) * NOIP_PERIOD_MS
+                        noIpEmitAtMs = grid + NOIP_EMIT_OFFSET_MS
+                    end
+                    if nowMs >= noIpEmitAtMs then
+                        local grid = noIpEmitAtMs - NOIP_EMIT_OFFSET_MS
+                        if nowMs <= grid + 450 then
+                            noIpEmitAtMs = nil
+                            noIpNextAllowedAtMs = nowMs + 10000
+                            task.spawn(noIpPlaySignal, grid)
+                        else
+                            noIpEmitAtMs = nil
+                        end
+                    end
+                else
+                    noIpEmitAtMs = nil
+                end
+            end
+        end)
+        if not ok then state.lastError = "NOIP: " .. tostring(err) end
+        task.wait(0.1)
+    end
+end)
+
 local function report()
     local t, hp = tree()
     local root = rootPart()
@@ -786,29 +914,10 @@ local function report()
         and (root.Position - t:GetPivot().Position).Magnitude <= 24
     state.localMineReady = ownMinerReady
     state.mineAllowed = ownMinerReady
-    if not requestFn then state.lastError = "HTTP request unavailable" return end
-    local payload = game:GetService("HttpService"):JSONEncode({
-        name = player.Name, placeId = game.PlaceId, jobId = game.JobId,
-        treePresent = t ~= nil, hp = hp,
-        ready = state.mode == "ON" and not state.marketBusy
-            and not state.rebirthBusy,
-        mineReady = ownMinerReady,
-        marketDone = state.marketDone,
-    })
-    local ok, result = pcall(requestFn, {
-        Url = url .. "/status", Method = "POST",
-        Headers = {["Content-Type"] = "application/json"}, Body = payload,
-    })
-    if not ok or not result or (result.StatusCode ~= 200 and result.Status ~= 200) then
-        state.lastError = "coordinator unavailable"
-        state.plan = nil
-        return
-    end
-    if state.lastError == "coordinator unavailable" then state.lastError = nil end
-    local decoded = game:GetService("HttpService"):JSONDecode(result.Body)
-    if type(decoded.nowMs) == "number" then
-        state.coordinatorOffsetMs = decoded.nowMs - os.clock() * 1000
-    end
+    -- Server time aligns the animation rejoin signal across machines.
+    state.coordinatorOffsetMs = workspace:GetServerTimeNow() * 1000
+        - os.clock() * 1000
+    local decoded = {plan = noIpPlan}
     local present, ready = 1, ownMinerReady and 1 or 0
     if ownMinerReady
         and type(isfile) == "function" and type(readfile) == "function" then
@@ -860,6 +969,29 @@ local function report()
         pcall(writefile, goneFile, tostring(goneAtMs))
     end
     state.treeGoneAtMs = goneAtMs
+    local localEmptyPlan
+    if t ~= nil then
+        state.noTreeSinceMs = nil
+    elseif state.mode == "ON" and not state.marketBusy then
+        state.noTreeSinceMs = state.noTreeSinceMs or nowMs
+        local emptyFile = "Minhduc_Tree_Empty_" .. game.JobId .. ".txt"
+        local emptyAtMs
+        if type(isfile) == "function" and type(readfile) == "function"
+            and isfile(emptyFile) then
+            local readOk, raw = pcall(readfile, emptyFile)
+            if readOk then emptyAtMs = tonumber(raw) end
+        end
+        if (not emptyAtMs or emptyAtMs < nowMs - 500)
+            and nowMs - state.noTreeSinceMs >= 60000
+            and type(writefile) == "function" then
+            emptyAtMs = math.ceil((nowMs + 6000) / 1000) * 1000
+            pcall(writefile, emptyFile, tostring(emptyAtMs))
+        end
+        if emptyAtMs and nowMs <= emptyAtMs + 500 then
+            localEmptyPlan = {sourceJob = game.JobId, atMs = emptyAtMs,
+                teleportAtMs = emptyAtMs + 10000, reason = "noTree"}
+        end
+    end
     -- The shared marker gives every account the same five-second loot window.
     -- It also avoids the older coordinator's extra 60-second wait when a
     -- minersNotReady plan expires during partial mining.
@@ -878,7 +1010,7 @@ local function report()
         -- A tree can appear after a no-tree rejoin was scheduled. Never kick
         -- while a living tree is visible, even if the coordinator plan is old.
         state.plan = nil
-    elseif localTreePlan then
+    elseif localTreePlan and not crossMachine then
         state.plan = localTreePlan
     elseif state.mode == "ON" and decoded.plan and decoded.plan.sourceJob == game.JobId
         and decoded.plan.reason == "marketTransfer" then
@@ -887,9 +1019,30 @@ local function report()
         and decoded.plan.sourceJob == game.JobId
         and decoded.plan.reason ~= "minersNotReady" then
         state.plan = decoded.plan
+    elseif localEmptyPlan and not crossMachine then
+        state.plan = localEmptyPlan
     else
         state.plan = nil
     end
+end
+
+local starBagSkinId
+local function starBagCount()
+    if not gameUtil or type(gameUtil.skinData) ~= "table" then return nil end
+    if not starBagSkinId then
+        local ok, ids = pcall(function() return require(RS.Modules.data.skinIDS) end)
+        if ok and type(ids) == "table" then
+            starBagSkinId = ids["Wishing Star Bag"]
+        end
+    end
+    if type(starBagSkinId) ~= "number" then return nil end
+    local count = 0
+    for _, skin in pairs(gameUtil.skinData) do
+        if type(skin) == "table" and tonumber(skin.itemId) == starBagSkinId then
+            count += 1
+        end
+    end
+    return count
 end
 
 local function saveStatus()
@@ -901,6 +1054,7 @@ local function saveStatus()
             privateServerId = game.PrivateServerId,
             gameVipOwnerId = workspace:GetAttribute("isVip"),
             phase = state.phase, treeHp = state.treeHp, hits = state.hits,
+            starBagCount = starBagCount(),
             axeHeld = heldAxe(), axeSlot = toolSlot("God Axe"),
             axeBagCount = select(2, inventoryIndex("God Axe")),
             goldCount = select(2, inventoryIndex("Gold")),
@@ -946,6 +1100,7 @@ local function saveStatus()
             rejoinAttempts = state.rejoinAttempts,
             teleportStaggerSeconds = USER_CONFIG.teleportStaggerSeconds or 0,
             rejoinTimerVersion = state.rejoinTimerVersion,
+            noIpSignals = state.noIpSignals,
             rejoinSkippedTree = state.rejoinSkippedTree,
             lastError = state.lastError,
         }))
@@ -1030,8 +1185,7 @@ local function scheduleRejoin(plan)
     state.scheduledRejoinKey = key
     state.planReceivedAtMs = os.clock() * 1000 + state.coordinatorOffsetMs
     state.plannedKickAtMs = plan.atMs
-    -- The coordinator poll can be delayed by HTTP or other work. Once a
-    -- plan arrives, a separate timer keeps the Kick aligned on every acc.
+    -- A separate timer keeps each Kick aligned to the animation plan.
     task.spawn(function()
         while state.active and state.scheduledRejoinKey == key do
             local remaining = plan.atMs
@@ -1199,10 +1353,24 @@ end)
 
 log("loaded; role=" .. (player.Name == USER_CONFIG.lootPlayer and "items" or "miner #" .. index))
 task.spawn(function()
-    local ok, err = pcall(function()
-        loadstring(readfile("Minhduc_Tree_Market.lua"))()(state)
-    end)
-    if not ok then state.lastError = "market script: " .. tostring(err) end
+    for _ = 1, 5 do
+        if not state.active then return end
+        local ok, err = pcall(function()
+            local source = readfile("Minhduc_Tree_Market.lua")
+            local factory, compileError = loadstring(source)
+            assert(factory, compileError)
+            local run = factory()
+            assert(type(run) == "function", "market script returned no runner")
+            if type(state.lastError) == "string"
+                and state.lastError:find("^market script:") then
+                state.lastError = nil
+            end
+            run(state)
+        end)
+        if ok then return end
+        state.lastError = "market script: " .. tostring(err)
+        task.wait(1)
+    end
 end)
 
 ]====]
@@ -1591,8 +1759,8 @@ task.spawn(function()
 	gui.DisplayOrder = 999
 
 	local frame = Instance.new("Frame")
-	frame.Size = UDim2.fromOffset(170, 126)
-	frame.Position = UDim2.new(0, 20, 0.5, -63)
+	frame.Size = UDim2.fromOffset(218, 196)
+	frame.Position = UDim2.new(0, 20, 0.5, -98)
 	frame.BackgroundColor3 = Color3.fromRGB(25, 25, 30)
 	frame.BorderSizePixel = 0
 	frame.Parent = gui
@@ -1632,6 +1800,37 @@ task.spawn(function()
 	rebirthBtn.TextColor3 = Color3.new(1, 1, 1)
 	rebirthBtn.Parent = frame
 	Instance.new("UICorner", rebirthBtn).CornerRadius = UDim.new(0, 6)
+
+	local wishLabel = Instance.new("TextLabel")
+	wishLabel.Name = "TotalWishLabel"
+	wishLabel.Size = UDim2.new(1, -12, 0, 28)
+	wishLabel.Position = UDim2.fromOffset(6, 126)
+	wishLabel.BackgroundColor3 = Color3.fromRGB(38, 40, 50)
+	wishLabel.BorderSizePixel = 0
+	wishLabel.Font = Enum.Font.GothamBold
+	wishLabel.TextSize = 13
+	wishLabel.TextColor3 = Color3.fromRGB(255, 222, 112)
+	wishLabel.Text = "Tổng Wish: đang đọc..."
+	wishLabel.Parent = frame
+	Instance.new("UICorner", wishLabel).CornerRadius = UDim.new(0, 6)
+
+	local bagLabel = Instance.new("TextLabel")
+	bagLabel.Name = "StarBagCountLabel"
+	bagLabel.Size = UDim2.new(1, -12, 0, 30)
+	bagLabel.Position = UDim2.fromOffset(6, 160)
+	bagLabel.BackgroundColor3 = Color3.fromRGB(38, 40, 50)
+	bagLabel.BorderSizePixel = 0
+	bagLabel.Font = Enum.Font.GothamBlack
+	bagLabel.TextSize = 13
+	bagLabel.TextColor3 = Color3.fromRGB(195, 195, 205)
+	bagLabel.Text = "STAR BAG: đang đọc..."
+	bagLabel.Parent = frame
+	Instance.new("UICorner", bagLabel).CornerRadius = UDim.new(0, 6)
+	local bagStroke = Instance.new("UIStroke")
+	bagStroke.Color = Color3.fromRGB(255, 92, 0)
+	bagStroke.Thickness = 2
+	bagStroke.Enabled = false
+	bagStroke.Parent = bagLabel
 
 	gui.Parent = parent
 
@@ -1673,6 +1872,120 @@ task.spawn(function()
 	local enabled = loadConfig()
 	local GROUP_FILE = "Minhduc_Tree_Group_Mode.txt"
 	local TREE_CONFIG_FILE = "Minhduc_Tree_Config.json"
+	local WISH_SETTINGS_FILE = "Minhduc_Tree_Settings.json"
+	local WISH_CACHE_PREFIX = "Minhduc_Tree_Wish_"
+	local BAG_CACHE_PREFIX = "Minhduc_Tree_StarBag_"
+	local WISH_STATUS_PREFIX = "MinhducTree_Status_"
+	local wishAccounts = {}
+	local autoWishEnabled = false
+	local autoWishThreshold = math.huge
+	local wishSendInterval = 0.5
+	local totalWishes, knownWishes = 0, 0
+	local lastWishRefresh = -100
+	local lastBagRefresh = -100
+	local function readStatFile(file, name, field)
+		if type(isfile) ~= "function" or type(readfile) ~= "function"
+			or not isfile(file) then return nil, nil end
+		local ok, data = pcall(function()
+			return HttpService:JSONDecode(readfile(file))
+		end)
+		local value = ok and type(data) == "table" and data[field]
+		if not ok or type(data) ~= "table" or data.player ~= name
+			or type(value) ~= "number" or value < 0
+			or value ~= value then return nil, nil end
+		return math.floor(value), tonumber(data.at) or 0
+	end
+	local function refreshWishes()
+		if os.clock() - lastWishRefresh < 4 then return end
+		lastWishRefresh = os.clock()
+		if #wishAccounts == 0 and type(isfile) == "function"
+			and type(readfile) == "function" and isfile(WISH_SETTINGS_FILE) then
+			local ok, settings = pcall(function()
+				return HttpService:JSONDecode(readfile(WISH_SETTINGS_FILE))
+			end)
+			if ok and type(settings) == "table"
+				and type(settings.wishAccounts) == "table" then
+				local autoWish = settings.autoWish
+				if type(autoWish) == "table" then
+					autoWishEnabled = autoWish.enabled == true
+					autoWishThreshold = tonumber(autoWish.totalWishThreshold)
+						or math.huge
+					wishSendInterval = math.clamp(
+						tonumber(autoWish.intervalSeconds) or 0.5, 0.5, 5)
+				end
+				for _, name in ipairs(settings.wishAccounts) do
+					if type(name) == "string" then
+						wishAccounts[#wishAccounts + 1] = name
+					end
+				end
+			end
+		end
+		if #wishAccounts == 0 then
+			wishLabel.Text = "Tổng Wish: chờ danh sách acc"
+			return
+		end
+		local total, known = 0, 0
+		for _, name in ipairs(wishAccounts) do
+			local statusWish, statusAt = readStatFile(
+				WISH_STATUS_PREFIX .. name .. ".json", name, "wishes")
+			local cacheWish, cacheAt = readStatFile(
+				WISH_CACHE_PREFIX .. name .. ".json", name, "wishes")
+			if name == Player.Name and statusWish ~= nil
+				and statusAt >= (cacheAt or 0) and statusWish ~= cacheWish
+				and type(writefile) == "function" then
+				pcall(writefile, WISH_CACHE_PREFIX .. name .. ".json",
+					HttpService:JSONEncode({player = name, wishes = statusWish, at = statusAt}))
+			end
+			local value = statusWish
+			if cacheWish ~= nil and (statusWish == nil or cacheAt > statusAt) then
+				value = cacheWish
+			end
+			if value ~= nil then
+				total += value
+				known += 1
+			end
+		end
+		wishLabel.Text = string.format("Tổng Wish: %d (%d/%d)",
+			total, known, #wishAccounts)
+		totalWishes, knownWishes = total, known
+	end
+	local function refreshStarBags()
+		if os.clock() - lastBagRefresh < 4 then return end
+		lastBagRefresh = os.clock()
+		local total, known, own = 0, 0, 0
+		for _, name in ipairs(wishAccounts) do
+			local statusCount, statusAt = readStatFile(
+				WISH_STATUS_PREFIX .. name .. ".json", name, "starBagCount")
+			local cacheCount, cacheAt = readStatFile(
+				BAG_CACHE_PREFIX .. name .. ".json", name, "starBagCount")
+			if name == Player.Name and statusCount ~= nil
+				and statusAt >= (cacheAt or 0) and statusCount ~= cacheCount
+				and type(writefile) == "function" then
+				pcall(writefile, BAG_CACHE_PREFIX .. name .. ".json",
+					HttpService:JSONEncode({player = name,
+						starBagCount = statusCount, at = statusAt}))
+			end
+			local value = statusCount
+			if cacheCount ~= nil and (statusCount == nil or cacheAt > statusAt) then
+				value = cacheCount
+			end
+			if value ~= nil then
+				total += value
+				known += 1
+				if name == Player.Name then own = value end
+			end
+		end
+		bagLabel.Text = string.format("STAR BAG: %d | acc này: %d", total, own)
+		if known < #wishAccounts then
+			bagLabel.Text ..= string.format(" (%d/%d)", known, #wishAccounts)
+		end
+		local found = total > 0
+		bagLabel.BackgroundColor3 = found
+			and Color3.fromRGB(255, 215, 72) or Color3.fromRGB(38, 40, 50)
+		bagLabel.TextColor3 = found
+			and Color3.fromRGB(46, 22, 0) or Color3.fromRGB(195, 195, 205)
+		bagStroke.Enabled = found
+	end
 	local function readTreeConfig()
 		if type(isfile) ~= "function" or type(readfile) ~= "function"
 			or not isfile(TREE_CONFIG_FILE) then
@@ -1721,9 +2034,93 @@ task.spawn(function()
 		if ok then getgenv().AutoTreeChrisGroupMode = mode end
 		return ok
 	end
+	local wishUtil
+	local wishSent = 0
+	local lastEmptyCheck = -100
+	local lastWishStatusWrite = -100
+	local function ownWishes()
+		if not wishUtil then
+			local modules = ReplicatedStorage:FindFirstChild("Modules")
+			local util = modules and modules:FindFirstChild("util")
+			local module = util and util:FindFirstChild("gameUtil")
+			if module then
+				local ok, result = pcall(require, module)
+				if ok then wishUtil = result end
+			end
+		end
+		local data = wishUtil and wishUtil.Data
+		return data and type(data.wishes) == "number" and data.wishes or nil
+	end
+	local function nearWishingStar()
+		local star = workspace:FindFirstChild("Wishing Star")
+		local char = Player.Character
+		local root = char and char:FindFirstChild("HumanoidRootPart")
+		if not star or not root or Player:GetAttribute("hasSpawned") ~= true then
+			return false
+		end
+		local ok, pivot = pcall(function() return star:GetPivot() end)
+		return ok and (root.Position - pivot.Position).Magnitude <= 30
+	end
+	local function allWishesSpent()
+		if #wishAccounts == 0 then return false end
+		local now = workspace:GetServerTimeNow()
+		for _, name in ipairs(wishAccounts) do
+			local file = WISH_STATUS_PREFIX .. name .. ".json"
+			if type(isfile) ~= "function" or type(readfile) ~= "function"
+				or not isfile(file) then return false end
+			local ok, status = pcall(function()
+				return HttpService:JSONDecode(readfile(file))
+			end)
+			if not ok or type(status) ~= "table" or status.player ~= name
+				or status.mode ~= "OFF" or status.wishes ~= 0
+				or type(status.at) ~= "number" or now - status.at > 15 then
+				return false
+			end
+		end
+		return true
+	end
+	local function autoWishStep()
+		if not autoWishEnabled then return end
+		if readGroupMode() == "ON" then
+			if knownWishes == #wishAccounts and #wishAccounts > 0
+				and totalWishes >= autoWishThreshold then
+				writeGroupMode("OFF")
+			end
+			return
+		end
+		local remaining = ownWishes()
+		if remaining and remaining > 0 and nearWishingStar() then
+			local remote = ReplicatedStorage:FindFirstChild("ByteNetReliable")
+			if remote and typeof(buffer) == "table" then
+				local ok = pcall(function()
+					remote:FireServer(buffer.fromstring("\000\248\001"))
+				end)
+				if ok then wishSent += 1 end
+			end
+		elseif remaining == 0 and os.clock() - lastEmptyCheck >= 4 then
+			lastEmptyCheck = os.clock()
+			if allWishesSpent() then writeGroupMode("ON") end
+		end
+		if type(writefile) == "function"
+			and os.clock() - lastWishStatusWrite >= 5 then
+			lastWishStatusWrite = os.clock()
+			pcall(writefile, "Minhduc_AutoWish_Status_" .. Player.Name .. ".json",
+				HttpService:JSONEncode({player = Player.Name,
+					at = workspace:GetServerTimeNow(), wishes = remaining,
+					nearStar = nearWishingStar(), sent = wishSent}))
+		end
+	end
+	task.spawn(function()
+		while alive() do
+			local ok, err = pcall(autoWishStep)
+			if not ok then warn("[Auto Wish] " .. tostring(err)) end
+			task.wait(wishSendInterval)
+		end
+	end)
 	local function refreshGroup()
 		local mode = readGroupMode()
-		groupBtn.Text = "Tree Farm: " .. (mode == "ON" and "BẬT" or "TẮT")
+		groupBtn.Text = mode == "ON" and "Tree Farm: BẬT"
+			or (autoWishEnabled and "Tree Farm: WISHING" or "Tree Farm: TẮT")
 		groupBtn.BackgroundColor3 = mode == "ON"
 			and Color3.fromRGB(46, 150, 70) or Color3.fromRGB(150, 55, 55)
 	end
@@ -1741,6 +2138,8 @@ task.spawn(function()
 		toggleBtn.BackgroundColor3 = enabled and Color3.fromRGB(46, 150, 70) or Color3.fromRGB(150, 55, 55)
 		refreshGroup()
 		refreshRebirth()
+		refreshWishes()
+		refreshStarBags()
 	end
 	refresh()
 
@@ -1818,6 +2217,8 @@ task.spawn(function()
 		local loopOk, loopErr = pcall(function()
 			refreshGroup()
 			refreshRebirth()
+			refreshWishes()
+			refreshStarBags()
 			-- Chỉ spawn khi SpawnGui đã thực sự mở và ổn định đủ 1.5 giây
 			if enabled and not busy and not getgenv().AutoTreeChrisMarketPending and isSpawnReady() then
 				busy = true
@@ -2447,10 +2848,7 @@ task.spawn(function()
     local bedLoaded = false
     while current() and not bedLoaded do
         bedLoaded = pcall(function()
-            local source = type(isfile) == "function" and type(readfile) == "function"
-                and isfile("Minhduc_Tree_Bed.lua")
-                and readfile("Minhduc_Tree_Bed.lua")
-                or game:HttpGet("http://127.0.0.1:28440/auto_spawn_bed_group.lua")
+            local source = readfile("Minhduc_Tree_Bed.lua")
             loadstring(source)()
         end)
         if not bedLoaded then
@@ -2504,10 +2902,7 @@ task.spawn(function()
         end
         local ok = pcall(function()
             local file = "Minhduc_Tree_Farm.lua"
-            local source = type(isfile) == "function" and type(readfile) == "function"
-                and isfile(file) and readfile(file)
-                or game:HttpGet("http://127.0.0.1:"
-                    .. port .. "/auto_tree_chris.lua")
+            local source = readfile(file)
             loadstring(source)()
         end)
         farm = genv.AutoTreeChrisV2
@@ -2551,7 +2946,8 @@ writefile("Minhduc_Tree_Farm.lua",
 writefile("Minhduc_Tree_Bed.lua", BED_SOURCE)
 writefile("Minhduc_Tree_Market.lua", MARKET_SOURCE)
 writefile("Minhduc_Tree_Settings.json",
-    HttpService:JSONEncode({vipOwnerId = CONFIG.vipOwnerId}))
+    HttpService:JSONEncode({vipOwnerId = CONFIG.vipOwnerId,
+        wishAccounts = {"Jupiterjoker2077", "minhduc137clone1", "minhduc137clone2", "minhduc137clone3", "minhducc137clone4", "minhducc137clone5", "minhduc137clone6", "minhducc137clone7", "minhducc137clone8", "minhducc137clone9", "minhducc137clone10", "ASFMAREC"}}))
 writefile("Minhduc_Tree_Loader.lua", LOADER_SOURCE)
 if type(isfile) == "function"
     and not isfile("Minhduc_Tree_Rebirth_Enabled_V2.txt") then
