@@ -5,6 +5,7 @@ local CONFIG = {
     vipOwnerId = 1158349421, -- workspace:GetAttribute("isVip") for SsugarSha's VIP
     lootPlayer = "Jupiterjoker2077",
     coordination = "same-server animations", -- no Node coordinator or IP
+    autoWish = {enabled = true, intervalSeconds = 0.5},
     coinTransfer = {
         enabled = true,
         threshold = 50000,
@@ -80,7 +81,7 @@ local state = {
     axesCrafted = 0, meatEaten = 0, starJumps = 0, moveToken = 0,
     rejoining = false, swingWait = USER_CONFIG.swingWaitSeconds, marketBusy = false,
     rejoinSkippedTree = 0, rejoinAttempts = 0,
-    rejoinTimerVersion = 5,
+    rejoinTimerVersion = 6,
     marketDone = false, marketBought = 0, marketSpent = 0,
     rebirthBusy = false, rebirthsDone = 0, mineAllowed = false,
     joinedAt = os.clock(), groupOnAt = previousGroupOnAt or os.clock(),
@@ -95,9 +96,6 @@ function state.stop()
     if state.charConn then state.charConn:Disconnect() end
 end
 genv.AutoTreeChrisV2 = state
-pcall(function()
-    if type(setfpscap) == "function" then setfpscap(40) end
-end)
 
 local crossMachine = true
 local treeName = "Ancient Christmas Tree"
@@ -791,20 +789,76 @@ local noIpWaveOnlySince = {}
 local noIpNames = {}
 for _, name in ipairs(ALL_ACCOUNTS) do noIpNames[name] = true end
 local noIpLastMode = readGroupMode()
+local noIpPresentNames = {}
+local noIpPresent = 0
+local noIpAnimatedPresent = 0
+local noIpLastGroupChangeAtMs = workspace:GetServerTimeNow() * 1000
 
 local function noIpNowMs()
     return workspace:GetServerTimeNow() * 1000
 end
 
+local function noIpObserveGroup(nowMs)
+    local presentNames = {}
+    local present = 0
+    local animatedPresent = 0
+    local changed = false
+    for _, peer in ipairs(Players:GetPlayers()) do
+        if noIpNames[peer.Name] then
+            presentNames[peer.Name] = true
+            present += 1
+            local char = peer.Character
+            local humanoid = char and char:FindFirstChildOfClass("Humanoid")
+            if humanoid and humanoid:FindFirstChildOfClass("Animator") then
+                animatedPresent += 1
+            end
+            if not noIpPresentNames[peer.Name] then changed = true end
+        end
+    end
+    for name in pairs(noIpPresentNames) do
+        if not presentNames[name] then changed = true end
+    end
+    if changed then noIpLastGroupChangeAtMs = nowMs end
+    noIpPresentNames = presentNames
+    noIpPresent = present
+    noIpAnimatedPresent = animatedPresent
+    state.noIpPresent = present
+    state.noIpAnimatedPresent = animatedPresent
+    state.noIpLastGroupChangeAtMs = noIpLastGroupChangeAtMs
+    state.noIpQuietSeconds = math.max(0,
+        math.floor((nowMs - noIpLastGroupChangeAtMs) / 1000))
+end
+
+local function noIpReadyReason(nowMs)
+    local treeGoneReady = state.sawTreeThisJob
+        and type(state.treeGoneAtMs) == "number"
+        and nowMs >= state.treeGoneAtMs + 5000
+    if treeGoneReady then return "treeGone" end
+    local noTreeSinceMs = state.noTreeSinceMs
+    if type(noTreeSinceMs) ~= "number" then return nil end
+    if nowMs - noTreeSinceMs < 5000 then return nil end
+    if noIpPresent == #ALL_ACCOUNTS
+        and noIpAnimatedPresent == #ALL_ACCOUNTS then
+        return "allPresent"
+    end
+    if nowMs - noIpLastGroupChangeAtMs >= 20000 then
+        return "groupQuiet20s"
+    end
+end
+
 local function noIpAcceptSignal(nowMs)
+    noIpObserveGroup(nowMs)
+    local readyReason = noIpReadyReason(nowMs)
     if state.mode ~= "ON" or workspace:GetAttribute("isVip") ~= VIP_OWNER_ID
-        or state.marketBusy or noIpBusy or tree() ~= nil then return end
+        or state.marketBusy or noIpBusy or tree() ~= nil
+        or not readyReason then return end
     local grid = math.floor(nowMs / NOIP_PERIOD_MS) * NOIP_PERIOD_MS
     local atMs = grid + NOIP_KICK_OFFSET_MS
     if atMs - nowMs < 1200 then return end
     if noIpPlan and noIpPlan.atMs <= atMs then return end
     noIpPlan = {sourceJob = game.JobId, atMs = atMs,
-        teleportAtMs = atMs + 10000, reason = "noIpAnimation"}
+        teleportAtMs = atMs + 10000,
+        reason = readyReason == "treeGone" and "noIpTreeGone" or "noIpNoTree"}
     noIpNextAllowedAtMs = atMs + 60000
     noIpEmitAtMs = nil
     state.noIpSignals = (state.noIpSignals or 0) + 1
@@ -950,6 +1004,7 @@ task.spawn(function()
         local ok, err = pcall(function()
             noIpUpdateBusyBeacon()
             local nowMs = noIpNowMs()
+            noIpObserveGroup(nowMs)
             local t = tree()
             if state.mode ~= "ON" or t ~= nil
                 or workspace:GetAttribute("isVip") ~= VIP_OWNER_ID then
@@ -987,7 +1042,9 @@ task.spawn(function()
                     end
                 end
                 noIpBusy = busy
-                if busy and noIpPlan then
+                local readyReason = noIpReadyReason(nowMs)
+                state.noIpReadyReason = readyReason
+                if noIpPlan and (busy or not readyReason) then
                     noIpPlan = nil
                     state.plan = nil
                     noIpNextAllowedAtMs = 0
@@ -995,14 +1052,9 @@ task.spawn(function()
                 if noIpPlan and nowMs > noIpPlan.atMs + 500 then
                     noIpPlan = nil
                 end
-                local treeGoneReady = state.sawTreeThisJob
-                    and type(state.treeGoneAtMs) == "number"
-                    and nowMs >= state.treeGoneAtMs + 5000
-                local emptyReady = type(state.noTreeSinceMs) == "number"
-                    and nowMs >= state.noTreeSinceMs + 60000
                 if not busy and signalable > 0 and not noIpPlan and not state.rejoining
                     and nowMs >= noIpNextAllowedAtMs
-                    and (treeGoneReady or emptyReady) then
+                    and readyReason then
                     if not noIpEmitAtMs then
                         local grid = math.ceil((nowMs - NOIP_EMIT_OFFSET_MS)
                             / NOIP_PERIOD_MS) * NOIP_PERIOD_MS
@@ -1239,6 +1291,11 @@ local function saveStatus()
             teleportStaggerSeconds = USER_CONFIG.teleportStaggerSeconds or 0,
             rejoinTimerVersion = state.rejoinTimerVersion,
             noIpSignals = state.noIpSignals,
+            noIpPresent = state.noIpPresent,
+            noIpAnimatedPresent = state.noIpAnimatedPresent,
+            noIpQuietSeconds = state.noIpQuietSeconds,
+            noIpReadyReason = state.noIpReadyReason,
+            noIpLastGroupChangeAtMs = state.noIpLastGroupChangeAtMs,
             noIpClockFallbacks = state.noIpClockFallbacks,
             noIpModeSends = state.noIpModeSends,
             noIpModeReceives = state.noIpModeReceives,
@@ -1248,6 +1305,16 @@ local function saveStatus()
 end
 
 local function attemptRejoin(plan)
+    if plan.reason == "noIpNoTree" then
+        noIpObserveGroup(noIpNowMs())
+    end
+    if plan.reason == "noIpNoTree"
+        and (tree() ~= nil or not noIpReadyReason(noIpNowMs())) then
+        noIpPlan = nil
+        state.plan = nil
+        noIpNextAllowedAtMs = 0
+        return
+    end
     if state.mode ~= "ON" then return end
     if state.lastAttemptedPlanKey == rejoinPlanKey(plan) then
         state.plan = nil
@@ -1419,11 +1486,12 @@ task.spawn(function()
                     state.phase = "waiting for Bed Spawn near tree"
                 end
             elseif not state.plan then
-                state.phase = "waiting for tree or rejoin"
+                state.phase = "no tree: " .. tostring(state.noIpPresent or 0)
+                    .. "/" .. tostring(#ALL_ACCOUNTS) .. " joined; quiet "
+                    .. tostring(state.noIpQuietSeconds or 0) .. "/20s"
             end
         end)
         if not ok then state.lastError = tostring(err) end
-        -- At 40 FPS, 0.34 wakes after 14 frames; measured all swings landed.
         task.wait(state.swingWait)
     end
 end)
@@ -2016,6 +2084,7 @@ task.spawn(function()
 	local TREE_CONFIG_FILE = "Minhduc_Tree_Config.json"
 	local WISH_SETTINGS_FILE = "Minhduc_Tree_Settings.json"
 	local BAG_CACHE_PREFIX = "Minhduc_Tree_StarBag_"
+	local recordBagCount
 	local wishAccounts = {}
 	local autoWishEnabled = false
 	local autoWishThreshold = math.huge
@@ -2024,7 +2093,7 @@ task.spawn(function()
 	local wishUtil
 	local lastWishRefresh = -100
 	local lastBagRefresh = -100
-	local function readStatFile(file, name, field)
+	local function readStatFile(file, name, field, requiredVersion)
 		if type(isfile) ~= "function" or type(readfile) ~= "function"
 			or not isfile(file) then return nil, nil end
 		local ok, data = pcall(function()
@@ -2032,6 +2101,7 @@ task.spawn(function()
 		end)
 		local value = ok and type(data) == "table" and data[field]
 		if not ok or type(data) ~= "table" or data.player ~= name
+			or (requiredVersion and data.wishCounterVersion ~= requiredVersion)
 			or type(value) ~= "number" or value < 0
 			or value ~= value then return nil, nil end
 		return math.floor(value), tonumber(data.at) or 0
@@ -2068,14 +2138,19 @@ task.spawn(function()
 		local available, availableKnown = 0, 0
 		for _, name in ipairs(wishAccounts) do
 			local current, currentAt = readStatFile(
-				"Minhduc_AutoWish_Status_" .. name .. ".json", name, "wishes")
+				"Minhduc_AutoWish_Status_" .. name .. ".json", name, "wishes", 2)
 			if current ~= nil and workspace:GetServerTimeNow() - currentAt <= 15 then
 				available += current
 				availableKnown += 1
 			end
 		end
-		wishLabel.Text = string.format("Wish thực có: %d (%d/%d)",
-			available, availableKnown, #wishAccounts)
+		if availableKnown == #wishAccounts then
+			wishLabel.Text = string.format("Tổng Wish: %d (%d/%d acc)",
+				available, availableKnown, #wishAccounts)
+		else
+			wishLabel.Text = string.format("Wish tạm: %d (%d/%d acc)",
+				available, availableKnown, #wishAccounts)
+		end
 		availableWishes, knownAvailable = available, availableKnown
 	end
 	local function ownStarBagCount()
@@ -2104,6 +2179,7 @@ task.spawn(function()
 		lastBagRefresh = os.clock()
 		local own = ownStarBagCount()
 		if own ~= nil then
+			recordBagCount(own)
 			local old = readStatFile(
 				BAG_CACHE_PREFIX .. Player.Name .. ".json", Player.Name, "starBagCount")
 			if old ~= own and type(writefile) == "function" then
@@ -2171,11 +2247,80 @@ task.spawn(function()
 		return ok
 	end
 	local wishSent = 0
+	local rollLedgerFile = "Minhduc_Wish_Roll_Ledger_" .. Player.Name .. ".json"
+	local confirmedRolls, confirmedBagWins = 0, 0
+	local resultPackets = 0
+	local lastObservedWishBalance, lastObservedBagCount
+	local lastPrize, lastDuplicate
+	local rollLedgerStartedAt = workspace:GetServerTimeNow()
+	local rollLedgerListening = false
+	if type(isfile) == "function" and type(readfile) == "function"
+		and isfile(rollLedgerFile) then
+		local ok, saved = pcall(function()
+			return HttpService:JSONDecode(readfile(rollLedgerFile))
+		end)
+		if ok and type(saved) == "table" and saved.player == Player.Name then
+			confirmedRolls = math.max(0, math.floor(tonumber(saved.confirmedRolls) or 0))
+			confirmedBagWins = math.max(0, math.floor(tonumber(saved.bagWins) or 0))
+			resultPackets = math.max(0, math.floor(tonumber(saved.resultPackets) or 0))
+			lastObservedWishBalance = tonumber(saved.lastWishBalance)
+			lastObservedBagCount = tonumber(saved.bagsOwned)
+			lastPrize = tonumber(saved.lastPrize)
+			lastDuplicate = saved.lastDuplicate == true
+			rollLedgerStartedAt = tonumber(saved.startedAt) or rollLedgerStartedAt
+		end
+	end
+	local function saveRollLedger()
+		if type(writefile) ~= "function" then return end
+		pcall(writefile, rollLedgerFile, HttpService:JSONEncode({
+			player = Player.Name, startedAt = rollLedgerStartedAt,
+			at = workspace:GetServerTimeNow(), rollLedgerVersion = 2,
+			confirmedRolls = confirmedRolls, bagWins = confirmedBagWins,
+			resultPackets = resultPackets,
+			lastWishBalance = lastObservedWishBalance,
+			bagsOwned = lastObservedBagCount,
+			lastPrize = lastPrize, lastDuplicate = lastDuplicate,
+		}))
+	end
+	recordBagCount = function(owned)
+		if type(owned) ~= "number" then return end
+		if lastObservedBagCount ~= nil and owned > lastObservedBagCount then
+			confirmedBagWins += owned - lastObservedBagCount
+		end
+		if owned ~= lastObservedBagCount then
+			lastObservedBagCount = owned
+			saveRollLedger()
+		end
+	end
+	task.spawn(function()
+		while alive() and not rollLedgerListening do
+			local ok, packets = pcall(function()
+				return require(ReplicatedStorage.Modules.util.packets)
+			end)
+			if ok and packets and packets.WishResult
+				and type(packets.WishResult.listen) == "function" then
+				local registered = pcall(function()
+					packets.WishResult.listen(function(result)
+						if not alive() or type(result) ~= "table"
+							or type(result.prize) ~= "number" then return end
+						resultPackets += 1
+						lastPrize = result.prize
+						lastDuplicate = result.duplicate == true
+						saveRollLedger()
+					end)
+				end)
+				rollLedgerListening = registered
+			end
+			if not rollLedgerListening then task.wait(2) end
+		end
+	end)
 	local lastEmptyCheck = -100
 	local lastWishStatusWrite = -100
+	local sawPositiveWishBalance = false
+	local zeroWishSince
 	local function ownWishes()
-		-- The tree-award notice arrives first; UpdateWishingStar then changes
-		-- Amount.Text. Count only this server-updated spendable balance.
+		-- The server's Wishing Star display is the spendable balance.
+		-- Its initial 0 is a placeholder until the account finishes loading.
 		local gui = PlayerGui:FindFirstChild("MainGui")
 		local panels = gui and gui:FindFirstChild("Panels")
 		local star = panels and panels:FindFirstChild("WishingStar")
@@ -2185,7 +2330,22 @@ task.spawn(function()
 		local text = amount and amount.Text
 		if type(text) ~= "string" then return nil end
 		local digits = text:match("^([%d,]+)%s+WISH")
-		return digits and tonumber((digits:gsub(",", ""))) or nil
+		local displayed = digits and tonumber((digits:gsub(",", "")))
+		if displayed and displayed > 0 then
+			sawPositiveWishBalance = true
+			zeroWishSince = nil
+			return displayed
+		end
+		if displayed == 0 then
+			zeroWishSince = zeroWishSince or os.clock()
+			if sawPositiveWishBalance or (Player:GetAttribute("hasSpawned") == true
+				and os.clock() - zeroWishSince >= 10) then
+				return 0
+			end
+		else
+			zeroWishSince = nil
+		end
+		return nil
 	end
 	local function nearWishingStar()
 		local star = workspace:FindFirstChild("Wishing Star")
@@ -2196,6 +2356,18 @@ task.spawn(function()
 		end
 		local ok, pivot = pcall(function() return star:GetPivot() end)
 		return ok and (root.Position - pivot.Position).Magnitude <= 30
+	end
+	local function recordWishBalance(remaining)
+		if type(remaining) ~= "number" then return end
+		if lastObservedWishBalance ~= nil
+			and remaining < lastObservedWishBalance
+			and (readGroupMode() == "OFF" or nearWishingStar()) then
+			confirmedRolls += lastObservedWishBalance - remaining
+		end
+		if remaining ~= lastObservedWishBalance then
+			lastObservedWishBalance = remaining
+			saveRollLedger()
+		end
 	end
 	local function allWishesSpent()
 		if #wishAccounts == 0 then return false end
@@ -2208,6 +2380,7 @@ task.spawn(function()
 				return HttpService:JSONDecode(readfile(file))
 			end)
 			if not ok or type(status) ~= "table" or status.player ~= name
+				or status.wishCounterVersion ~= 2
 				or status.mode ~= "OFF" or status.wishes ~= 0
 				or type(status.at) ~= "number" or now - status.at > 15 then
 				return false
@@ -2218,13 +2391,19 @@ task.spawn(function()
 	local function autoWishStep()
 		if not autoWishEnabled then return end
 		local remaining = ownWishes()
+		recordWishBalance(remaining)
 		if type(writefile) == "function"
 			and os.clock() - lastWishStatusWrite >= 5 then
 			lastWishStatusWrite = os.clock()
 			pcall(writefile, "Minhduc_AutoWish_Status_" .. Player.Name .. ".json",
 				HttpService:JSONEncode({player = Player.Name,
+					wishCounterVersion = 2,
 					at = workspace:GetServerTimeNow(), wishes = remaining,
-					mode = readGroupMode(), nearStar = nearWishingStar(), sent = wishSent}))
+					mode = readGroupMode(), nearStar = nearWishingStar(),
+					sent = wishSent, confirmedRolls = confirmedRolls,
+					bagWins = confirmedBagWins, bagsOwned = lastObservedBagCount,
+					resultPackets = resultPackets, rollLedgerVersion = 2,
+					rollLedgerListening = rollLedgerListening}))
 		end
 		if readGroupMode() == "ON" then
 			if knownAvailable == #wishAccounts and #wishAccounts > 0
@@ -3237,6 +3416,7 @@ writefile("Minhduc_Tree_Bed.lua", BED_SOURCE)
 writefile("Minhduc_Tree_Market.lua", MARKET_SOURCE)
 writefile("Minhduc_Tree_Settings.json",
     HttpService:JSONEncode({vipOwnerId = CONFIG.vipOwnerId,
+        autoWish = CONFIG.autoWish,
         wishAccounts = {"Jupiterjoker2077", "minhduc137clone1", "minhduc137clone2", "minhduc137clone3", "minhducc137clone4", "minhducc137clone5", "minhduc137clone6", "minhducc137clone7", "minhducc137clone8", "minhducc137clone9", "minhducc137clone10", "ASFMAREC"}}))
 writefile("Minhduc_Tree_Loader.lua", LOADER_SOURCE)
 if type(isfile) == "function"
