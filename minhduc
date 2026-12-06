@@ -2,7 +2,7 @@
 -- Rejoin signals use replicated character animations and server time.
 -- Edit CONFIG below; this file does not change the existing 19-account farm.
 local CONFIG = {
-    vipOwnerId = 1158349421, -- workspace:GetAttribute("isVip") for SsugarSha's VIP
+    vipOwnerId = 1158349421, -- workspace:GetAttribute("isVip") for SSugarSha's VIP
     lootPlayer = "Jupiterjoker2077",
     coordination = "same-server animations", -- no Node coordinator or IP
     autoWish = {enabled = true, intervalSeconds = 0.5},
@@ -10,7 +10,7 @@ local CONFIG = {
         enabled = true,
         threshold = 50000,
         reserve = 5000,
-        recipientUsername = "SsugarSha",
+        recipientUsername = "SSugarSha",
         recipientUserId = 1158349421, -- refuse a different Roblox account
         sources = {}, -- all 12 farming accounts send Coins by default
         recipientBySource = {},
@@ -135,7 +135,7 @@ local function normalizeConfig(raw)
     local reserve = math.floor(market.reserve)
     if reserve < 0 or reserve >= threshold then reserve = 5000 end
     local recipient = validUsername(market.recipientUsername)
-        and market.recipientUsername or "SsugarSha"
+        and market.recipientUsername or "SSugarSha"
     return {
         rebirth = {
             enabled = rebirthEnabledValue,
@@ -3345,7 +3345,7 @@ task.spawn(function()
     do
         waitUntil(function()
             local ownerId = workspace:GetAttribute("isVip")
-            local expected = 1158349421 -- SsugarSha VIP owner
+            local expected = 1158349421 -- SSugarSha VIP owner
             if type(isfile) == "function" and type(readfile) == "function"
                 and isfile("Minhduc_Tree_Settings.json") then
                 local ok, settings = pcall(function()
