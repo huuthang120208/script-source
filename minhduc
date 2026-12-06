@@ -7,10 +7,10 @@ local CONFIG = {
     coordination = "same-server animations", -- no Node coordinator or IP
     autoWish = {enabled = true, intervalSeconds = 0.5},
     coinTransfer = {
-        enabled = true,
+        enabled = false,
         threshold = 50000,
         reserve = 5000,
-        recipientUsername = "SugarSha",
+        recipientUsername = "SSugarSha",
         recipientUserId = 1158349421, -- refuse a different Roblox account
         sources = {}, -- all 12 farming accounts send Coins by default
         recipientBySource = {},
