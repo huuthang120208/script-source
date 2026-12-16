@@ -1,57 +1,34 @@
--- Minhduc Christmas tree farm: 12 accounts on one VIP.
--- Rejoin signals use replicated character animations and server time.
--- Edit CONFIG below; this file does not change the existing 19-account farm.
+-- Minhduc NO_LAN. Same VIP across several computers.
 local CONFIG = {
-    vipOwnerId = 1158349421, -- workspace:GetAttribute("isVip") for SSugarSha's VIP
+    vipOwnerId = 1158349421,
     lootPlayer = "Jupiterjoker2077",
-    coordination = "same-server animations", -- no Node coordinator or IP
-    autoWish = {enabled = true, intervalSeconds = 0.5},
-    coinTransfer = {
-        enabled = false,
-        threshold = 50000,
-        reserve = 5000,
-        recipientUsername = "SSugarSha",
-        recipientUserId = 1158349421, -- refuse a different Roblox account
-        sources = {}, -- all 12 farming accounts send Coins by default
-        recipientBySource = {},
-    },
-    rebirth = {
-        enabled = true,
-        stopAtMojo = 20,
-        accounts = {
-            Jupiterjoker2077 = false,
-            minhduc137clone1 = true,
-            minhduc137clone2 = true,
-            minhduc137clone3 = true,
-            minhducc137clone4 = true,
-            minhducc137clone5 = true,
-            minhduc137clone6 = true,
-            minhducc137clone7 = true,
-            minhducc137clone8 = true,
-            minhducc137clone9 = true,
-            minhducc137clone10 = true,
-            ASFMAREC = true,
-        },
-    },
-    swingWaitSeconds = 0.34,
-    postKickWaitSeconds = 5,
-    teleportStaggerSeconds = 0,
+    coinRecipient = "SsugarSha",
+    rebirth = true,
+    stopAtMojo = 999,
+    coinTransferAt = 50000,
 }
 
 local FARM_BODY = [====[
 local Players = game:GetService("Players")
 local RS = game:GetService("ReplicatedStorage")
-local TeleportService = game:GetService("TeleportService")
 local TweenService = game:GetService("TweenService")
 local PathfindingService = game:GetService("PathfindingService")
 local player = Players.LocalPlayer
 local MAIN = "Jupiterjoker2077"
+local LOOT_PLAYER = USER_CONFIG.lootPlayer
 local VIP_OWNER_ID = USER_CONFIG.vipOwnerId
 local ALT = {
-    "minhduc137clone1", "minhduc137clone2", "minhduc137clone3",
-    "minhducc137clone4", "minhducc137clone5", "minhduc137clone6",
-    "minhducc137clone7", "minhducc137clone8", "minhducc137clone9",
-    "minhducc137clone10", "ASFMAREC",
+    "minhduc137clone1",
+    "minhduc137clone2",
+    "minhduc137clone3",
+    "minhducc137clone4",
+    "minhducc137clone5",
+    "minhduc137clone6",
+    "minhducc137clone7",
+    "minhducc137clone8",
+    "minhducc137clone9",
+    "minhducc137clone10",
+    "ASFMAREC",
 }
 local ESSENCE_ALT = {
     "minhduc137clone1",
@@ -64,13 +41,39 @@ local ESSENCE_ALT = {
     "minhducc137clone8",
     "minhducc137clone9",
     "minhducc137clone10",
-    "ASFMAREC"
+    "ASFMAREC",
 }
+local NEW_ACCOUNTS = {}
+local combinedRoster = USER_CONFIG.combinedRoster
+if combinedRoster then
+    ALT = {}
+    ESSENCE_ALT = combinedRoster
+    for _, name in ipairs(ESSENCE_ALT) do
+        if name ~= MAIN then ALT[#ALT + 1] = name end
+    end
+end
 local ALL_ACCOUNTS = {MAIN}
 for _, name in ipairs(ALT) do ALL_ACCOUNTS[#ALL_ACCOUNTS + 1] = name end
+local MINE_RANGE = 9
+local function treeRingAngle()
+    local present = Players:GetPlayers()
+    table.sort(present, function(a, b) return a.Name < b.Name end)
+    for slot, member in ipairs(present) do
+        if member == player then
+            return (slot - 1) * math.pi * 2 / math.max(1, #present)
+        end
+    end
+    return 0
+end
 local index = player.Name == MAIN and 0 or nil
 for i, name in ipairs(ALT) do if name == player.Name then index = i end end
-if index == nil then return end
+if index == nil then
+    local hash = 0
+    for i = 1, #player.Name do
+        hash = (hash * 31 + player.Name:byte(i)) % 100000
+    end
+    index = #ALT + 1 + hash % 17
+end
 local genv = getgenv and getgenv() or _G
 local previousGroupOnAt = genv.AutoTreeChrisV2 and genv.AutoTreeChrisV2.groupOnAt
 if genv.AutoTreeChrisV2 and genv.AutoTreeChrisV2.stop then genv.AutoTreeChrisV2.stop() end
@@ -87,7 +90,17 @@ local state = {
     joinedAt = os.clock(), groupOnAt = previousGroupOnAt or os.clock(),
     partialMining = false,
     treeMoveActive = false,
+    accountIndex = index, accountCount = #ALL_ACCOUNTS,
+    dynamicRoster = combinedRoster ~= nil,
+    marketBuy = USER_CONFIG.marketBuy,
 }
+local spiritPendingFile = "Minhduc_Spirit_Key_Pending_" .. player.Name .. ".json"
+if type(isfile) == "function" and type(readfile) == "function"
+    and isfile(spiritPendingFile) then
+    local ok, saved = pcall(readfile, spiritPendingFile)
+    state.spiritKeyDepositPending = ok and type(saved) == "string"
+        and saved ~= ""
+end
 function state.stop()
     state.active = false
     state.treeMoveActive = false
@@ -97,8 +110,9 @@ function state.stop()
 end
 genv.AutoTreeChrisV2 = state
 
-local crossMachine = true
+local url = ""
 local treeName = "Ancient Christmas Tree"
+local REJOIN_GRACE_MS = 5000
 local modeFile = "Minhduc_Tree_Group_Mode.txt"
 local STAR = "Jupiterjoker2077"
 local STAR_CAMP_FALLBACK = Vector3.new(-1879.91, -115, 643.6)
@@ -135,18 +149,17 @@ local function normalizeConfig(raw)
     local reserve = math.floor(market.reserve)
     if reserve < 0 or reserve >= threshold then reserve = 5000 end
     local recipient = validUsername(market.recipientUsername)
-        and market.recipientUsername or "SSugarSha"
+        and market.recipientUsername or "MysteryHunterOOF"
     return {
         rebirth = {
             enabled = rebirthEnabledValue,
-            stopAtMojo = math.clamp(math.floor(USER_CONFIG.rebirth.stopAtMojo), 1, 20),
+            stopAtMojo = math.clamp(math.floor(USER_CONFIG.rebirth.stopAtMojo), 1, 999),
             accounts = USER_CONFIG.rebirth.accounts,
         },
         coinTransfer = {
             enabled = market.enabled ~= false,
             threshold = threshold, reserve = reserve,
             recipientUsername = recipient,
-            recipientUserId = tonumber(market.recipientUserId),
             sources = market.sources,
             recipientBySource = market.recipientBySource,
         },
@@ -176,6 +189,12 @@ local function rebirthEnabled(name, cfg)
     if type(setting) == "boolean" then return setting end
     return table.find(ESSENCE_ALT, name) ~= nil
 end
+local function essenceEnabled(name, cfg)
+    local setting = cfg.rebirth.accounts[name]
+    return setting ~= false
+        and (table.find(ESSENCE_ALT, name) ~= nil
+            or (combinedRoster and Players:FindFirstChild(name) ~= nil))
+end
 local function coinTransferEnabled(name, cfg)
     cfg = cfg or getConfig()
     return cfg.coinTransfer.enabled and cfg.coinTransfer.sources[name] ~= false
@@ -191,10 +210,14 @@ state.rebirthEnabled = rebirthEnabled
 state.coinTransferEnabled = coinTransferEnabled
 state.coinRecipient = coinRecipient
 local lastTreePos = Vector3.new(-1817.5, -142, 568.9)
+state.treePosition = lastTreePos
+state.lootPlayer = LOOT_PLAYER
+local requestFn = nil
 local packets, clock, gameUtil, itemData, itemIDS
 local lastEquip = -100
 local lastAxeUnlockAttempt = -100
 local lastPickup = {}
+local firstPickupAttempt = {}
 local lastEligibilityRefresh = -100
 local essenceEligible = {}
 local lastRebirthAttempt = -100
@@ -224,7 +247,7 @@ local function armQueue()
 end
 
 local function log(message)
-    print("[MINHDUC TREE] " .. player.Name .. " " .. tostring(message))
+    print("[AUTO TREE CHRIS] " .. player.Name .. " " .. tostring(message))
 end
 
 local function rootPart()
@@ -240,6 +263,7 @@ local function tree()
     local hp = t and t:FindFirstChild("Health")
     if t and hp and hp.Value > 0 then
         lastTreePos = t:GetPivot().Position
+        state.treePosition = lastTreePos
         return t, hp.Value
     end
 end
@@ -301,8 +325,16 @@ local function buyFromShop(name)
         return false
     end
     if (gameUtil.Data.coins or 0) < cost then
-        state.lastError = "Not enough Shop coins for " .. name
-        return false
+        if type(state.withdrawPrepCoins) == "function" then
+            local funded, reason = state.withdrawPrepCoins(math.max(500, cost))
+            if not funded and reason ~= "Waiting to retry Market withdrawal" then
+                state.lastError = "Shop wallet: " .. tostring(reason)
+            end
+        end
+        if (gameUtil.Data.coins or 0) < cost then
+            state.lastError = "Not enough Shop coins for " .. name
+            return false
+        end
     end
     local before = select(2, inventoryIndex(name))
     local ok, err = pcall(function() packets.PurchaseFromShop.send(id) end)
@@ -311,7 +343,12 @@ local function buyFromShop(name)
         state.lastError = "Shop purchase not confirmed: " .. name
         return false
     end
-    state.purchases[name] += 1
+    state.purchases[name] = (state.purchases[name] or 0) + 1
+    if type(state.lastError) == "string"
+        and (state.lastError:find("^Not enough Shop coins")
+            or state.lastError:find("^Shop wallet:")) then
+        state.lastError = nil
+    end
     return true
 end
 
@@ -371,11 +408,12 @@ local function ensureAxe()
     end
     for _, material in ipairs({{"Gold", 9}, {"Crystal Chunk", 3}}) do
         local name, needed = material[1], material[2]
-        while state.active and state.mode == "ON" and select(2, inventoryIndex(name)) < needed do
+        while state.active and (state.mode == "ON" or state.mode == "PREP")
+            and select(2, inventoryIndex(name)) < needed do
             if not buyFromShop(name) then return end
         end
     end
-    if not state.active or state.mode ~= "ON" then return end
+    if not state.active or (state.mode ~= "ON" and state.mode ~= "PREP") then return end
     if not gameUtil.canCraftItem("God Axe", nil) then
         state.lastError = "God Axe craft requirements not met"
         return
@@ -394,12 +432,89 @@ local function ensureAxe()
     state.lastError = "God Axe craft not confirmed"
 end
 
+local STORAGE_TARGET = "Jupiterjoker2077"
+local REQUIRED_MOJO_UNLOCKS = {
+    "God Axe", "God Pick", "God Halo", "God Chestplate", "God Legs",
+    "God Rock", "God Hoe", "God Bag", "God Pouch",
+    "Survivalist", "Resourceful",
+    "Spellmaster", "God Sling",
+}
+local lastMojoUnlockAttempt = {}
+local function mojoUnlocksComplete()
+    if not gameUtil or not gameUtil.Data then return false end
+    local owned = gameUtil.Data.mojoItems or {}
+    for _, name in ipairs(REQUIRED_MOJO_UNLOCKS) do
+        if not owned[name] then return false end
+    end
+    return true
+end
+local function affordableMojoUnlock()
+    if not gameUtil or not gameUtil.Data then return nil end
+    local owned = gameUtil.Data.mojoItems or {}
+    local mojo = gameUtil.Data.mojo or 0
+    for _, name in ipairs(REQUIRED_MOJO_UNLOCKS) do
+        if not owned[name] then
+            local costs = itemData and itemData[name] and itemData[name].mojoCost
+            local cost = type(costs) == "table" and tonumber(costs[1])
+            if cost and mojo >= cost then return name, cost end
+        end
+    end
+end
+local function ensureMojoUnlocks()
+    if not loadPackets() or not gameUtil.Data then return end
+    local cfg = getConfig()
+    local name = affordableMojoUnlock()
+    -- Spend an affordable unlock immediately. Waiting for stopAtMojo here
+    -- deadlocked new accounts: tryRebirth also waits while an unlock is
+    -- affordable, so they stayed at level 100 and never collected Essence.
+    local startAt = cfg.rebirth.stopAtMojo
+    if not name and (gameUtil.Data.mojo or 0) < startAt
+        and (gameUtil.Data.rebirths or 0) < startAt then return end
+    if not name and mojoUnlocksComplete() and player.Name == STORAGE_TARGET
+        and (gameUtil.Data.mojo or 0) >= 1 then
+        name = "Increase Storage"
+    end
+    if not name then return end
+    if os.clock() - (lastMojoUnlockAttempt[name] or -100) < 60 then return end
+    local id = itemIDS[name]
+    local costs = itemData[name] and itemData[name].mojoCost
+    local cost = type(costs) == "table" and tonumber(costs[1])
+    if type(id) ~= "number" or not cost
+        or (gameUtil.Data.mojo or 0) < cost then
+        state.mojoUnlockError = name .. " has no valid Mojo price"
+        return
+    end
+    lastMojoUnlockAttempt[name] = os.clock()
+    local beforeMojo = gameUtil.Data.mojo or 0
+    local ok, err = pcall(function() packets.PurchaseMojoItem.send(id) end)
+    if not ok then
+        state.mojoUnlockError = name .. ": " .. tostring(err)
+        return
+    end
+    local deadline = os.clock() + 4
+    local confirmed = false
+    repeat
+        task.wait(0.2)
+        local latest = gameUtil.Data
+        confirmed = latest and (name == "Increase Storage"
+            and (latest.mojo or beforeMojo) < beforeMojo
+            or (latest.mojoItems or {})[name] ~= nil)
+    until not state.active or confirmed or os.clock() >= deadline
+    if confirmed then
+        state.mojoUnlockError = nil
+        state.mojoUnlocksDone = (state.mojoUnlocksDone or 0) + 1
+        state.mojoLastPurchase = name
+    else
+        state.mojoUnlockError = name .. " purchase not confirmed"
+    end
+end
+
 local function ensureHealth()
     if not loadPackets() then return end
     local character = player.Character
     local humanoid = character and character:FindFirstChildOfClass("Humanoid")
     if not humanoid or humanoid.Health <= 0 then return end
-    if humanoid.Health >= 50 then
+    if humanoid.Health >= 95 then
         if state.lastError == "Cooked Meat consumed without HP gain" then state.lastError = nil end
         return
     end
@@ -407,8 +522,15 @@ local function ensureHealth()
     if os.clock() - lastEatAttempt < 1.2 then return end
     local bagIndex, count = inventoryIndex("Cooked Meat")
     if count < 1 then
-        if not buyFromShop("Cooked Meat") then return end
+        if state.marketBusy then return end
+        if humanoid.Health > 75 and type(state.buyMarketMeat) == "function" then
+            state.buyMarketMeat()
+        end
         bagIndex, count = inventoryIndex("Cooked Meat")
+        if count < 1 then
+            if not buyFromShop("Cooked Meat") then return end
+            bagIndex, count = inventoryIndex("Cooked Meat")
+        end
     end
     if not bagIndex or count < 1 then return end
     lastEatAttempt = os.clock()
@@ -439,14 +561,54 @@ local function startPathTween(target, expectedMode, onFinish)
     if state.movementTween then state.movementTween:Cancel() end
     state.moveToken += 1
     local token = state.moveToken
+    local function aboveWater(position)
+        -- The tree is in a cave below the surface. Outside its valley, a
+        -- long tween can fall through snow or water and get pulled back.
+        if state.prepOwnBed == true or position.Y >= -30
+            or (position.X < -1500 and position.Z > 350) then
+            return position
+        end
+        local params = RaycastParams.new()
+        params.FilterType = Enum.RaycastFilterType.Exclude
+        params.FilterDescendantsInstances = player.Character
+            and {player.Character} or {}
+        local hit = workspace:Raycast(
+            Vector3.new(position.X, 100, position.Z),
+            Vector3.new(0, -300, 0), params)
+        if hit and position.Y < hit.Position.Y + 5 then
+            return Vector3.new(position.X, hit.Position.Y + 5, position.Z)
+        end
+        return position
+    end
     task.spawn(function()
         local root = rootPart()
         if not root then return end
+        local startSafe = aboveWater(root.Position)
+        if startSafe.Y > root.Position.Y + 2 then
+            root.CFrame = CFrame.new(startSafe) * root.CFrame.Rotation
+        end
         local path = PathfindingService:CreatePath({
             AgentRadius = 2, AgentHeight = 5,
             AgentCanJump = true, AgentJumpHeight = 25,
         })
         local pathOk = pcall(function() path:ComputeAsync(root.Position, target) end)
+        local allowDirectFallback = expectedMode == "PREP"
+            or (expectedMode == "ON" and state.prepOwnBed ~= true)
+            or (expectedMode == "OFF" and state.prepOwnBed ~= true)
+        if allowDirectFallback and state.lastError == "Path waypoint too far" then
+            pathOk = false
+        end
+        if pathOk and path.Status == Enum.PathStatus.Success
+            and allowDirectFallback then
+            local previous = root.Position
+            for _, point in ipairs(path:GetWaypoints()) do
+                if (point.Position - previous).Magnitude > 25 then
+                    pathOk = false
+                    break
+                end
+                previous = point.Position
+            end
+        end
         if (not pathOk or path.Status ~= Enum.PathStatus.Success)
             and expectedMode == "OFF" and state.moveToken == token then
             local fromCenter = Vector3.new(root.Position.X - lastTreePos.X, 0,
@@ -470,6 +632,49 @@ local function startPathTween(target, expectedMode, onFinish)
             end
         end
         if not pathOk or path.Status ~= Enum.PathStatus.Success then
+            if allowDirectFallback then
+                local untilAt = os.clock() + 360
+                while state.active and state.mode == expectedMode
+                    and state.moveToken == token and os.clock() < untilAt do
+                    root = rootPart()
+                    if not root then return end
+                    local remaining = (target - root.Position).Magnitude
+                    if remaining < 8 then
+                        state.movementTween = nil
+                        state.lastError = nil
+                        if onFinish then onFinish(true) end
+                        return
+                    end
+                    local from = root.Position
+                    local step = math.min(12, remaining)
+                    local nextPos = aboveWater(from + (target - from).Unit * step)
+                    local tween = TweenService:Create(root,
+                        TweenInfo.new(step / 16, Enum.EasingStyle.Linear),
+                        {CFrame = CFrame.new(nextPos)})
+                    state.movementTween = tween
+                    tween:Play()
+                    tween.Completed:Wait()
+                    root = rootPart()
+                    if root then
+                        local safe = aboveWater(root.Position)
+                        if safe.Y > root.Position.Y + 2 then
+                            root.CFrame = CFrame.new(safe) * root.CFrame.Rotation
+                        end
+                    end
+                    if state.moveToken ~= token or state.mode ~= expectedMode then return end
+                    root = rootPart()
+                    if not root or (root.Position - from).Magnitude < step * 0.55 then
+                        state.lastError = "Tween to tree was pulled back"
+                        state.movementTween = nil
+                        if onFinish then onFinish(false) end
+                        return
+                    end
+                end
+                state.lastError = "Tween to tree timed out"
+                state.movementTween = nil
+                if onFinish then onFinish(false) end
+                return
+            end
             local stepPos = target + Vector3.new(0, 2, 0)
             local distance = (root.Position - stepPos).Magnitude
             if distance <= 25 then
@@ -496,7 +701,11 @@ local function startPathTween(target, expectedMode, onFinish)
             if onFinish then onFinish(false) end
             return
         end
-        if state.lastError == "No walking path to target" then state.lastError = nil end
+        if state.lastError == "No walking path to target"
+            or state.lastError == "Cave route was pulled back"
+            or state.lastError == "Final tree approach pulled back" then
+            state.lastError = nil
+        end
         local waypoints = path:GetWaypoints()
         for i, waypoint in ipairs(waypoints) do
             if not state.active or state.mode ~= expectedMode or state.moveToken ~= token then return end
@@ -510,6 +719,7 @@ local function startPathTween(target, expectedMode, onFinish)
             if waypoint.Action == Enum.PathWaypointAction.Jump then humanoid.Jump = true end
             local stepPos = waypoint.Position + Vector3.new(0, 2.5, 0)
             if i == #waypoints then stepPos = target + Vector3.new(0, 2, 0) end
+            stepPos = aboveWater(stepPos)
             local distance = (root.Position - stepPos).Magnitude
             if distance > 25 then
                 state.lastError = "Path waypoint too far"
@@ -522,10 +732,15 @@ local function startPathTween(target, expectedMode, onFinish)
             state.movementTween = tween
             tween:Play()
             tween.Completed:Wait()
+            root = rootPart()
+            if root then
+                local safe = aboveWater(root.Position)
+                if safe.Y > root.Position.Y + 2 then
+                    root.CFrame = CFrame.new(safe) * root.CFrame.Rotation
+                end
+            end
             if state.moveToken ~= token or state.mode ~= expectedMode then return end
-            task.wait(0.1)
         end
-        task.wait(0.5)
         if state.moveToken ~= token or state.mode ~= expectedMode then return end
         root = rootPart()
         if root and (root.Position - target).Magnitude < 8 then
@@ -539,20 +754,150 @@ local function startPathTween(target, expectedMode, onFinish)
     end)
 end
 
+-- Pathfinding can descend the cave but cannot find the reverse path from
+-- outside. Compute the valid exit path from inside and walk it backwards.
+local CAVE_EXIT = Vector3.new(-1700, -1, 400)
+local CAVE_INNER = Vector3.new(-1819, -139, 577)
+local function startCaveRoute(expectedMode, onFinish)
+    if state.movementTween then state.movementTween:Cancel() end
+    state.moveToken += 1
+    local token = state.moveToken
+    task.spawn(function()
+        local path = PathfindingService:CreatePath({
+            AgentRadius = 2, AgentHeight = 5,
+            AgentCanJump = true, AgentJumpHeight = 25,
+        })
+        local ok = pcall(function() path:ComputeAsync(CAVE_INNER, CAVE_EXIT) end)
+        if not ok or path.Status ~= Enum.PathStatus.Success then
+            state.lastError = "Cave route unavailable"
+            if onFinish then onFinish(false) end
+            return
+        end
+        local waypoints = path:GetWaypoints()
+        local root = rootPart()
+        if not root or #waypoints < 2 then
+            if onFinish then onFinish(false) end
+            return
+        end
+        local first = #waypoints
+        if root.Position.Y < -25 then
+            local nearestDistance = math.huge
+            for i, waypoint in ipairs(waypoints) do
+                local gap = (root.Position - waypoint.Position).Magnitude
+                if gap < nearestDistance then
+                    nearestDistance, first = gap, i
+                end
+            end
+            if nearestDistance > 45 then first = #waypoints end
+        end
+        local function follow(point)
+            if not state.active or state.mode ~= expectedMode
+                or state.moveToken ~= token then return false end
+            root = rootPart()
+            if not root then return false end
+            local distance = (root.Position - point).Magnitude
+            local tween = TweenService:Create(root,
+                TweenInfo.new(math.max(0.1, distance / 10),
+                    Enum.EasingStyle.Linear),
+                {CFrame = CFrame.new(point)})
+            state.movementTween = tween
+            tween:Play()
+            tween.Completed:Wait()
+            if state.moveToken ~= token or state.mode ~= expectedMode then
+                return false
+            end
+            root = rootPart()
+            if not root or (root.Position - point).Magnitude > 12 then
+                state.lastError = "Cave route was pulled back"
+                return false
+            end
+            state.treeMoveProgressAt = os.clock()
+            state.treeMoveLastPos = root.Position
+            return true
+        end
+        local arrived = true
+        if first == #waypoints then
+            arrived = follow(CAVE_EXIT)
+        end
+        if arrived then
+            for i = first, 1, -1 do
+                if not follow(waypoints[i].Position + Vector3.new(0, 2, 0)) then
+                    arrived = false
+                    break
+                end
+            end
+        end
+        if state.moveToken ~= token then return end
+        state.movementTween = nil
+        if arrived then state.lastError = nil end
+        if onFinish then onFinish(arrived) end
+    end)
+end
+
 local function moveToTree(t)
     local root = rootPart()
     if not root then return end
-    local id = t:GetAttribute("EntityID") or t
-    local pos = t:GetPivot().Position
+    local id = t and (t:GetAttribute("EntityID") or t) or "prep-tree"
+    local pos = t and t:GetPivot().Position or lastTreePos
     local distance = (root.Position - pos).Magnitude
-    if distance < 20 then
+    if distance < MINE_RANGE then
+        if state.treeFinalApproach then
+            state.treeFinalApproach = false
+            state.moveToken += 1
+            if state.movementTween then state.movementTween:Cancel() end
+            state.treeMoveActive = false
+        end
         lastMovedTreeId = id
         if state.lastError == "No walking path to target" then state.lastError = nil end
+        return
+    end
+    -- The last stretch is open cave floor. A single continuous tween avoids
+    -- the pause at every path waypoint and reaches actual swing range.
+    if distance <= 48 and root.Position.Y < -100 then
+        if state.treeFinalApproach then return end
+        if os.clock() - (state.treeFinalAttemptAt or -100) < 2 then return end
+        state.moveToken += 1
+        local token = state.moveToken
+        if state.movementTween then state.movementTween:Cancel() end
+        state.treeMoveActive = true
+        state.treeFinalApproach = true
+        state.treeFinalAttemptAt = os.clock()
+        local angle = treeRingAngle()
+        local dest = pos + Vector3.new(math.cos(angle) * 6, 3,
+            math.sin(angle) * 6)
+        local tween = TweenService:Create(root,
+            TweenInfo.new(math.max(0.1, (root.Position - dest).Magnitude / 11),
+                Enum.EasingStyle.Linear), {CFrame = CFrame.new(dest)})
+        state.movementTween = tween
+        state.phase = "approaching tree"
+        tween:Play()
+        task.spawn(function()
+            tween.Completed:Wait()
+            if not state.active or state.moveToken ~= token then return end
+            local current = rootPart()
+            state.treeFinalApproach = false
+            state.treeMoveActive = false
+            state.movementTween = nil
+            if current and (current.Position - pos).Magnitude < MINE_RANGE then
+                state.treeMoveProgressAt = os.clock()
+                state.lastError = nil
+            else
+                state.lastError = "Final tree approach pulled back"
+                lastMovedTreeId = nil
+            end
+        end)
         return
     end
     if state.treeMoveActive then
         if distance < (state.treeMoveBestDistance or math.huge) - 2 then
             state.treeMoveBestDistance = distance
+            state.treeMoveProgressAt = os.clock()
+        end
+        -- The cave entrance first leads away from the tree in X/Z. Count
+        -- actual movement as progress so this valid route is not cancelled.
+        if state.treeMoveLastPos
+            and (root.Position - state.treeMoveLastPos).Magnitude > 8 then
+            state.treeMoveLastPos = root.Position
             state.treeMoveProgressAt = os.clock()
         end
         if os.clock() - (state.treeMoveProgressAt or -100) < 25 then return end
@@ -573,15 +918,48 @@ local function moveToTree(t)
     state.treeMoveActive = true
     state.treeMoveBestDistance = distance
     state.treeMoveProgressAt = os.clock()
-    local angle = (index / #ALL_ACCOUNTS) * math.pi * 2
-    local dest = pos + Vector3.new(math.cos(angle) * 11, 0, math.sin(angle) * 11)
-    startPathTween(dest, "ON", function(arrived)
+    state.treeMoveLastPos = root.Position
+    local angle = treeRingAngle()
+    local dest = pos + Vector3.new(math.cos(angle) * 6, 0, math.sin(angle) * 6)
+    local function groundPoint(x, z)
+        local hit = workspace:Raycast(Vector3.new(x, 300, z),
+            Vector3.new(0, -500, 0))
+        return Vector3.new(x, (hit and hit.Position.Y or 0) + 3, z)
+    end
+    local caveApproach = state.prepOwnBed ~= true
+        and (root.Position - CAVE_EXIT).Magnitude <= 65
+    local inCave = state.prepOwnBed ~= true
+        and root.Position.Y < -25 and root.Position.X < -1500
+        and root.Position.Z > 350
+    if caveApproach or inCave then
+        state.phase = "following cave route to tree"
+        startCaveRoute(state.mode, function(arrived)
+            state.treeMoveActive = false
+            if not arrived then lastMovedTreeId = nil end
+        end)
+        return
+    end
+    -- The west-to-tree straight tween is pulled back at the ridge. Follow a
+    -- reachable southern approach before entering the tree valley.
+    if state.prepOwnBed ~= true then
+        -- Keep the first Bed route monotonic in X. The prior z-based turn
+        -- flipped between two targets near x=-900 and never crossed west.
+        if root.Position.X > -800 then
+            dest = groundPoint(-850, 350)
+        else
+            -- Approach the dry cave exit. (-1750,500) is water and pulls
+            -- clients back before they can descend to the tree.
+            dest = CAVE_EXIT
+        end
+        state.phase = "routing west to tree"
+    end
+    startPathTween(dest, state.mode, function(arrived)
         state.treeMoveActive = false
         if not arrived then
             lastMovedTreeId = nil
         else
             local currentRoot = rootPart()
-            if not currentRoot or (currentRoot.Position - pos).Magnitude > 24 then
+            if not currentRoot or (currentRoot.Position - pos).Magnitude > MINE_RANGE then
                 lastMovedTreeId = nil
             end
         end
@@ -591,8 +969,12 @@ end
 local function readGroupMode()
     if type(isfile) == "function" and type(readfile) == "function" and isfile(modeFile) then
         local ok, raw = pcall(readfile, modeFile)
-        if ok and type(raw) == "string" and string.upper(raw):find("OFF", 1, true) then
-            return "OFF"
+        if ok and type(raw) == "string" then
+            local mode = string.upper(raw):match("^%s*(.-)%s*$")
+            if mode == "OFF" or mode == "PREP" or mode == "PAUSE" then
+                return mode
+            end
+            if mode == "GOLD" then return "PAUSE" end
         end
     end
     return "ON"
@@ -659,7 +1041,7 @@ local function updateGroupMode()
         pendingStarJump = true
         state.phase = "OFF - moving to star"
     else
-        state.phase = "ON"
+        state.phase = mode
     end
 end
 
@@ -674,19 +1056,326 @@ end)
 updateGroupMode()
 armQueue()
 
-local function swing(t)
+local function swing(t, countTreeHit)
     if not loadPackets() or not heldAxe() then return end
     local root = rootPart()
     if not root then return end
     local pos = t:GetPivot().Position
-    if (root.Position - pos).Magnitude > 24 then return end
+    if (root.Position - pos).Magnitude > MINE_RANGE then return end
     local id = t:GetAttribute("EntityID")
     if type(id) ~= "number" then return end
     local facing = CFrame.lookAt(root.Position, Vector3.new(pos.X, root.Position.Y, pos.Z))
     local ok, err = pcall(function()
         packets.SwingTool.send({entityIDs = {id}, cframe = facing, timestamp = clock.getServerTime(true)})
     end)
-    if ok then state.hits += 1 else state.lastError = tostring(err) end
+    if ok then
+        if countTreeHit ~= false then state.hits += 1 end
+    else
+        state.lastError = tostring(err)
+    end
+    return ok
+end
+
+-- Low-level accounts cannot place a Bed. The Shop sells this chest for
+-- Coins; its Essence drops let them reach the Bed's level-13 requirement.
+local function bootstrapEssenceChest()
+    if state.mode ~= "ON" or state.rebirthBusy or state.marketBusy
+        or state.prepOwnBed ~= false
+        or player:GetAttribute("hasSpawned") ~= true
+        or not loadPackets() or not gameUtil.Data
+        or (gameUtil.Data.level or 0) >= 13 then
+        state.essenceChestBusy = false
+        return
+    end
+    local root = rootPart()
+    if not root or (root.Position - lastTreePos).Magnitude > 18
+        or not heldAxe() then
+        state.essenceChestBusy = false
+        return
+    end
+    local folder = workspace:FindFirstChild("dropChests")
+    local nearest, nearestDistance
+    if folder then
+        for _, chest in ipairs(folder:GetChildren()) do
+            if chest.Name == "Essence Chest" then
+                local health = chest:FindFirstChild("Health")
+                local distance = (root.Position - chest:GetPivot().Position).Magnitude
+                if health and health.Value > 0 and distance < 20
+                    and (not nearestDistance or distance < nearestDistance) then
+                    nearest, nearestDistance = chest, distance
+                end
+            end
+        end
+    end
+    if nearest then
+        state.essenceChestBusy = true
+        state.essenceChestTargetId = nearest:GetAttribute("EntityID")
+        if nearestDistance <= 9 then
+            if swing(nearest, false) then
+                state.essenceChestHits = (state.essenceChestHits or 0) + 1
+            end
+        elseif not state.essenceChestMoving
+            and os.clock() - (state.essenceChestLastMove or -100) > 5 then
+            state.essenceChestMoving = true
+            state.essenceChestLastMove = os.clock()
+            local chestPos = nearest:GetPivot().Position
+            local delta = Vector3.new(root.Position.X - chestPos.X, 0,
+                root.Position.Z - chestPos.Z)
+            local approach = chestPos + Vector3.new(0, 1, 0)
+                + (delta.Magnitude > 0.1 and delta.Unit * 3
+                    or Vector3.new(0, 0, 3))
+            startPathTween(approach, "ON", function()
+                state.essenceChestMoving = false
+            end)
+        end
+        return
+    end
+    state.essenceChestTargetId = nil
+    state.essenceChestMoving = false
+    local chestCount = select(2, inventoryIndex("Essence Chest"))
+    if chestCount > 0 then
+        state.essenceChestBusy = true
+        if os.clock() - (state.essenceChestLastDrop or -100) >= 3 then
+            local ok, err = pcall(function()
+                packets.ChestDrop.send("Essence Chest")
+            end)
+            state.essenceChestLastDrop = os.clock()
+            if ok then
+                state.essenceChestDrops = (state.essenceChestDrops or 0) + 1
+            else
+                state.essenceChestError = "drop: " .. tostring(err)
+            end
+        end
+        return
+    end
+    local chestData = itemData["Essence Chest"]
+    local chestId = itemIDS["Essence Chest"]
+    local cost = chestData and chestData.cost
+    if type(cost) ~= "number" or type(chestId) ~= "number"
+        or not packets.PurchaseChest or not packets.ChestDrop then
+        state.essenceChestBusy = false
+        state.essenceChestError = "Essence Chest Shop unavailable"
+        return
+    end
+    if (gameUtil.Data.coins or 0) < cost
+        and type(state.withdrawPrepCoins) == "function" then
+        state.withdrawPrepCoins(cost)
+    end
+    if (gameUtil.Data.coins or 0) < cost then
+        state.essenceChestBusy = false
+        state.essenceChestError = "Need " .. cost .. " Coins for Essence Chest"
+        return
+    end
+    if os.clock() - (state.essenceChestLastDrop or -100) < 12 then
+        state.essenceChestBusy = true
+        return
+    end
+    if os.clock() - (state.essenceChestLastPurchase or -100) < 10 then
+        state.essenceChestBusy = true
+        return
+    end
+    state.essenceChestBusy = true
+    state.essenceChestLastPurchase = os.clock()
+    local ok, err = pcall(function() packets.PurchaseChest.send(chestId) end)
+    if ok then
+        state.essenceChestPurchases = (state.essenceChestPurchases or 0) + 1
+        state.essenceChestError = nil
+    else
+        state.essenceChestError = "purchase: " .. tostring(err)
+    end
+end
+
+local BED_SPOTS = {
+    Vector3.new(10.09, 0, -7.09), Vector3.new(-1.24, 0, 9.04),
+    Vector3.new(-7.61, 0, 6.55), Vector3.new(-5.07, 0, -8.58),
+    Vector3.new(2.59, 0, -11.07), Vector3.new(14.47, 0, -4.00),
+    Vector3.new(11.73, 0, -1.96), Vector3.new(-4.56, 0, -3.72),
+    Vector3.new(8.55, 0, 6.13), Vector3.new(-9.91, 0, 0.44),
+}
+local lastBedPlaceAttempt = -100
+local function prepareBeds()
+    if (state.mode ~= "PREP" and state.mode ~= "ON")
+        or not loadPackets() then return end
+    if player:GetAttribute("hasSpawned") ~= true then return end
+    local root = rootPart()
+    if not root or (root.Position - lastTreePos).Magnitude > 26 then return end
+    local folder = workspace:FindFirstChild("Deployables")
+    if not folder then return end
+    local groupOwners = {}
+    for _, member in ipairs(Players:GetPlayers()) do
+        groupOwners[member.UserId] = true
+    end
+    local oldBeds, ownBed = {}, nil
+    for _, bed in ipairs(folder:GetChildren()) do
+        if bed.Name == "Bed" and bed:IsA("Model")
+            and (bed:GetPivot().Position - lastTreePos).Magnitude < 55 then
+            local owner = tonumber(bed:GetAttribute("owner"))
+            if owner == player.UserId then ownBed = bed end
+            if owner and not groupOwners[owner] then
+                oldBeds[#oldBeds + 1] = bed
+            end
+        end
+    end
+    state.prepOldBeds = #oldBeds
+    state.prepOwnBed = ownBed ~= nil
+    if #oldBeds > 0 and state.mode == "PREP" then
+        state.phase = "clearing old beds: " .. #oldBeds
+        if not heldAxe() then ensureAxe() return end
+        if state.prepBedMove and os.clock() - (state.prepBedMoveAt or 0) > 12 then
+            state.prepBedMove = false
+            state.prepBedTargetId = nil
+        end
+        local closest, distance = nil, math.huge
+        for _, bed in ipairs(oldBeds) do
+            local d = (root.Position - bed:GetPivot().Position).Magnitude
+            if d < distance then closest, distance = bed, d end
+        end
+        if closest and distance > 18 then
+            if not state.prepBedMove then
+                state.prepBedMove = true
+                state.prepBedMoveAt = os.clock()
+                state.prepBedTargetId = closest:GetAttribute("EntityID")
+                local dest = closest:GetPivot().Position + Vector3.new(-4, 4, 0)
+                startPathTween(dest, state.mode, function()
+                    state.prepBedMove = false
+                end)
+            end
+            return
+        end
+        if closest then swing(closest, false) end
+        return
+    end
+    state.prepBedTargetId = nil
+    if ownBed then
+        if state.mode == "PREP" then state.phase = "Bed ready at tree" end
+        state.prepBedError = nil
+        return
+    end
+    if (gameUtil.Data.coins or 0) < 300 then
+        if type(state.withdrawPrepCoins) ~= "function" then
+            state.prepBedError = "Waiting for Market wallet loader"
+            return
+        end
+        state.phase = "withdrawing Coins for Bed"
+        local ok, reason = state.withdrawPrepCoins(500)
+        state.prepBedError = ok and nil or reason
+        return
+    end
+    if (gameUtil.Data.level or 0) < 13 then
+        state.prepBedError = "Bed needs level 13"
+        return
+    end
+    for _, material in ipairs({{"Leaves", 20}, {"Log", 10}}) do
+        if select(2, inventoryIndex(material[1])) < material[2] then
+            state.phase = "buying " .. material[1] .. " for Bed"
+            if not buyFromShop(material[1]) then
+                state.prepBedError = state.lastError
+            end
+            return
+        end
+    end
+    if os.clock() - lastBedPlaceAttempt < 5 then return end
+    lastBedPlaceAttempt = os.clock()
+    local attempt = state.prepBedAttempts or 0
+    local placement, placementError
+    for offsetIndex = 0, 24 do
+        local choice = (attempt + offsetIndex) % 25
+        local offset
+        if choice == 0 then
+            offset = BED_SPOTS[index + 1]
+        else
+            local ring = math.floor((choice - 1) / 8)
+            local angle = index * 2 * math.pi / #ALL_ACCOUNTS
+                + ((choice - 1) % 8) * math.pi / 4
+            local radius = 12 + ring * 4
+            offset = Vector3.new(math.cos(angle) * radius, 0,
+                math.sin(angle) * radius)
+        end
+        local proposed = CFrame.new(lastTreePos + offset)
+        local valid, result = pcall(gameUtil.canPlace, player, "Bed", proposed)
+        if valid and result and result.placeable then
+            placement = proposed
+            break
+        end
+        placementError = valid and result and result.message or tostring(result)
+    end
+    state.prepBedAttempts = attempt + 1
+    if not placement then
+        state.prepBedError = placementError or "No valid Bed location"
+        return
+    end
+    local ok, err = pcall(function()
+        packets.PlaceStructure.send({buildingName = "Bed", cframe = placement})
+    end)
+    if not ok then state.prepBedError = tostring(err) end
+    state.phase = "placing Bed at tree"
+    task.wait(1)
+    for _, bed in ipairs(folder:GetChildren()) do
+        if bed.Name == "Bed" and tonumber(bed:GetAttribute("owner")) == player.UserId
+            and (bed:GetPivot().Position - lastTreePos).Magnitude < 55 then
+            state.prepOwnBed = true
+            state.prepBedError = nil
+            state.phase = "Bed ready at tree"
+            return
+        end
+    end
+    state.prepBedError = "Bed placement not confirmed"
+end
+
+local function canBootstrapRejoin()
+    local root = rootPart()
+    local lowLevelAtTree = gameUtil and gameUtil.Data and root
+        and (gameUtil.Data.level or 0) < 13
+        and (root.Position - lastTreePos).Magnitude <= 26
+    return NEW_ACCOUNTS[player.Name] == true
+        and state.prepOwnBed ~= true
+        and state.treePresent == false
+        and not state.essenceChestBusy
+        -- A low-level account already at the tree needs the next Essence
+        -- drop. Everyone still travelling keeps the server until arriving.
+        and (lowLevelAtTree
+            or os.clock() - (state.treeMoveProgressAt or state.joinedAt) >= 360)
+end
+
+local function refreshOwnBedStatus()
+    local folder = workspace:FindFirstChild("Deployables")
+    if not folder then return end
+    for _, bed in ipairs(folder:GetChildren()) do
+        if bed.Name == "Bed"
+            and tonumber(bed:GetAttribute("owner")) == player.UserId
+            and (bed:GetPivot().Position - lastTreePos).Magnitude < 55 then
+            state.prepOwnBed = true
+            return
+        end
+    end
+    state.prepOwnBed = false
+end
+
+local function groupReadyForStorage()
+    if type(isfile) ~= "function" or type(readfile) ~= "function" then
+        return false
+    end
+    local now = workspace:GetServerTimeNow()
+    for _, member in ipairs(Players:GetPlayers()) do
+        local name = member.Name
+        if name == player.Name then
+            if not gameUtil or not gameUtil.Data
+                or (gameUtil.Data.level or 0) < 100
+                or not mojoUnlocksComplete() then return false end
+        else
+            local file = "MinhducTree_Status_" .. name .. ".json"
+            if not isfile(file) then return false end
+            local ok, status = pcall(function()
+                return HttpService:JSONDecode(readfile(file))
+            end)
+            if not ok or type(status) ~= "table"
+                or status.jobId ~= game.JobId
+                or type(status.at) ~= "number" or now - status.at >= 5
+                or not status.mojoUnlocksComplete
+                or (status.level or 0) < 100 then return false end
+        end
+    end
+    return true
 end
 
 local function pickup()
@@ -697,17 +1386,22 @@ local function pickup()
     if os.clock() - lastEligibilityRefresh >= 2 then
         lastEligibilityRefresh = os.clock()
         local candidates = {}
+        local bedCandidates = {}
         local now = workspace:GetServerTimeNow()
         local cfg = getConfig()
-        for _, name in ipairs(ALL_ACCOUNTS) do
-            if rebirthEnabled(name, cfg) and name == player.Name then
+        for _, member in ipairs(Players:GetPlayers()) do
+            local name = member.Name
+            if essenceEnabled(name, cfg) and name == player.Name then
                 local data = gameUtil.Data
                 if player:GetAttribute("hasSpawned") == true
                     and (data.level or 0) < 100
-                    and (data.mojo or 0) < cfg.rebirth.stopAtMojo then
+                    then
                     candidates[#candidates + 1] = name
+                    if (data.level or 0) < 13 then
+                        bedCandidates[#bedCandidates + 1] = name
+                    end
                 end
-            elseif rebirthEnabled(name, cfg)
+            elseif essenceEnabled(name, cfg)
                 and type(isfile) == "function" and type(readfile) == "function" then
                 local file = "MinhducTree_Status_" .. name .. ".json"
                 if isfile(file) then
@@ -718,13 +1412,27 @@ local function pickup()
                         and type(status.at) == "number" and now - status.at < 5
                         and status.spawned and type(status.level) == "number"
                         and type(status.mojo) == "number" and status.level < 100
-                        and status.mojo < cfg.rebirth.stopAtMojo then
+                        then
                         candidates[#candidates + 1] = name
+                        if status.level < 13 then
+                            bedCandidates[#bedCandidates + 1] = name
+                        end
                     end
                 end
             end
         end
+        if #bedCandidates > 0 then candidates = bedCandidates end
+        if #candidates == 0 and groupReadyForStorage() then
+            candidates[1] = STORAGE_TARGET
+            state.storageEssenceMode = true
+        else
+            state.storageEssenceMode = false
+        end
+        -- Player order differs between clients; every miner must map the
+        -- same Essence entity ID to the same account.
+        table.sort(candidates)
         essenceEligible = candidates
+        state.essenceEligibleNames = table.concat(candidates, ",")
     end
     local eligiblePositions = {}
     for _, name in ipairs(essenceEligible) do
@@ -736,18 +1444,61 @@ local function pickup()
             eligiblePositions[name] = candidateRoot.Position
         end
     end
+    local farmPositions = {}
+    for _, member in ipairs(Players:GetPlayers()) do
+        local character = member.Character
+        local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+        local memberRoot = character and character:FindFirstChild("HumanoidRootPart")
+        if humanoid and humanoid.Health > 0 and memberRoot then
+            farmPositions[member.Name] = memberRoot.Position
+        end
+    end
     local count = 0
-    for _, item in ipairs(items:GetChildren()) do
+    local pickupTarget, pickupTargetDistance
+    local waitingForStationaryPickup = false
+    local pickupNow = os.clock()
+    local drops = items:GetChildren()
+    state.pickupScanItems = #drops
+    state.pickupAssignedItems = 0
+    if player.Name == LOOT_PLAYER then
+        table.sort(drops, function(a, b)
+            return a.Name == "Gold" and b.Name ~= "Gold"
+        end)
+    end
+    for _, item in ipairs(drops) do
         local id = item:GetAttribute("EntityID")
         if type(id) == "number" and item:IsA("BasePart") then
             local isEssence = item.Name == "Essence"
-            local mine = player.Name == USER_CONFIG.lootPlayer and not isEssence
+            local lootName = LOOT_PLAYER
+            if not Players:FindFirstChild(lootName) then
+                local present = Players:GetPlayers()
+                table.sort(present, function(a, b)
+                    return a.Name < b.Name
+                end)
+                lootName = present[1] and present[1].Name or LOOT_PLAYER
+            end
+            local mine = (player.Name == lootName and not isEssence)
+                or item.Name == "Gold"
+                or item.Name == "Spirit Key"
+                or item.Name:match("^Coin") ~= nil
+            if item.Name == "Gold" or item.Name == "Spirit Key"
+                or item.Name:match("^Coin") ~= nil then
+                local nearestName, nearestDistance
+                for name, pos in pairs(farmPositions) do
+                    local distance = (pos - item.Position).Magnitude
+                    if not nearestDistance or distance < nearestDistance
+                        or (distance == nearestDistance and name < nearestName) then
+                        nearestName, nearestDistance = name, distance
+                    end
+                end
+                mine = nearestName == player.Name
+            end
             if isEssence and #essenceEligible > 0 then
                 local assigned = essenceEligible[(id % #essenceEligible) + 1]
                 local assignedPos = eligiblePositions[assigned]
                 if not assignedPos
                     or (assignedPos - item.Position).Magnitude >= 26 then
-                    local nearestDistance = 26
+                    local nearestDistance = math.huge
                     assigned = nil
                     for _, name in ipairs(essenceEligible) do
                         local pos = eligiblePositions[name]
@@ -759,351 +1510,225 @@ local function pickup()
                 end
                 mine = assigned == player.Name
             end
-            if mine and (item.Position - lastTreePos).Magnitude < 55
-                and (item.Position - root.Position).Magnitude < 26
-                and os.clock() - (lastPickup[id] or -100) > 1.2 then
-                lastPickup[id] = os.clock()
-                local ok = pcall(function() packets.Pickup.send(id) end)
-                if ok then state.pickupAttempts += 1 end
-                count += 1
-                if count >= 25 then break end
+            local distance = (item.Position - root.Position).Magnitude
+            if mine and distance < 200 then
+                state.pickupAssignedItems += 1
+                local first = firstPickupAttempt[id]
+                if not first then
+                    first = pickupNow
+                    firstPickupAttempt[id] = first
+                end
+                -- Try the server pickup at the current position first. A
+                -- cluster of drops can disappear without moving the miner.
+                if count < 35 and (not lastPickup[id]
+                    or (distance <= 12
+                        and pickupNow - lastPickup[id] > 0.5)) then
+                    lastPickup[id] = pickupNow
+                    local ok = pcall(function() packets.Pickup.send(id) end)
+                    if ok then state.pickupAttempts += 1 end
+                    count += 1
+                end
+                if not lastPickup[id] or pickupNow - first < 0.9 then
+                    waitingForStationaryPickup = true
+                elseif distance > 3.5 and distance < 150
+                    and (not pickupTargetDistance
+                        or distance < pickupTargetDistance) then
+                    pickupTarget, pickupTargetDistance = item, distance
+                end
             end
         end
     end
-end
-
--- Same-server signaling. The character animations replicate through Roblox;
--- the local workspace files and external Node coordinator are not used.
-local NOIP_WAVE = "rbxassetid://507770239"
-local NOIP_POINT = "rbxassetid://507770453"
-local NOIP_CHEER = "rbxassetid://507770677"
-local NOIP_PERIOD_MS = 12000
-local NOIP_EMIT_OFFSET_MS = 600
-local NOIP_KICK_OFFSET_MS = 10000
-local noIpPlan
-local noIpEmitAtMs
-local noIpNextAllowedAtMs = 0
-local noIpBusy = false
-local noIpBusyTrack, noIpBusyAnimation, noIpBusyAnimator
-local noIpWaveOnlySince = {}
-local noIpNames = {}
-for _, name in ipairs(ALL_ACCOUNTS) do noIpNames[name] = true end
-local noIpLastMode = readGroupMode()
-local noIpPresentNames = {}
-local noIpPresent = 0
-local noIpAnimatedPresent = 0
-local noIpLastGroupChangeAtMs = workspace:GetServerTimeNow() * 1000
-
-local function noIpNowMs()
-    return workspace:GetServerTimeNow() * 1000
-end
-
-local function noIpObserveGroup(nowMs)
-    local presentNames = {}
-    local present = 0
-    local animatedPresent = 0
-    local changed = false
-    for _, peer in ipairs(Players:GetPlayers()) do
-        if noIpNames[peer.Name] then
-            presentNames[peer.Name] = true
-            present += 1
-            local char = peer.Character
-            local humanoid = char and char:FindFirstChildOfClass("Humanoid")
-            if humanoid and humanoid:FindFirstChildOfClass("Animator") then
-                animatedPresent += 1
-            end
-            if not noIpPresentNames[peer.Name] then changed = true end
-        end
-    end
-    for name in pairs(noIpPresentNames) do
-        if not presentNames[name] then changed = true end
-    end
-    if changed then noIpLastGroupChangeAtMs = nowMs end
-    noIpPresentNames = presentNames
-    noIpPresent = present
-    noIpAnimatedPresent = animatedPresent
-    state.noIpPresent = present
-    state.noIpAnimatedPresent = animatedPresent
-    state.noIpLastGroupChangeAtMs = noIpLastGroupChangeAtMs
-    state.noIpQuietSeconds = math.max(0,
-        math.floor((nowMs - noIpLastGroupChangeAtMs) / 1000))
-end
-
-local function noIpReadyReason(nowMs)
-    local treeGoneReady = state.sawTreeThisJob
-        and type(state.treeGoneAtMs) == "number"
-        and nowMs >= state.treeGoneAtMs + 5000
-    if treeGoneReady then return "treeGone" end
-    local noTreeSinceMs = state.noTreeSinceMs
-    if type(noTreeSinceMs) ~= "number" then return nil end
-    if nowMs - noTreeSinceMs < 5000 then return nil end
-    if noIpPresent == #ALL_ACCOUNTS
-        and noIpAnimatedPresent == #ALL_ACCOUNTS then
-        return "allPresent"
-    end
-    if nowMs - noIpLastGroupChangeAtMs >= 20000 then
-        return "groupQuiet20s"
+    state.pickupHasTarget = pickupTarget ~= nil or waitingForStationaryPickup
+    if pickupTarget and not waitingForStationaryPickup and not tree()
+        and not state.pickupMoveActive
+        and os.clock() - (state.pickupMoveAt or -100) > 2 then
+        state.pickupMoveActive = true
+        state.pickupMoveAt = os.clock()
+        local target = pickupTarget.Position + Vector3.new(0, 2, 0)
+        local tween = TweenService:Create(root,
+            TweenInfo.new(pickupTargetDistance / 11,
+                Enum.EasingStyle.Linear),
+            {CFrame = CFrame.new(target)})
+        state.movementTween = tween
+        tween:Play()
+        task.delay(math.max(2, pickupTargetDistance / 11 + 0.5),
+            function()
+                if state.movementTween == tween then
+                    state.movementTween = nil
+                end
+                state.pickupMoveActive = false
+            end)
     end
 end
 
-local function noIpAcceptSignal(nowMs)
-    noIpObserveGroup(nowMs)
-    local readyReason = noIpReadyReason(nowMs)
-    if state.mode ~= "ON" or workspace:GetAttribute("isVip") ~= VIP_OWNER_ID
-        or state.marketBusy or noIpBusy or tree() ~= nil
-        or not readyReason then return end
-    local grid = math.floor(nowMs / NOIP_PERIOD_MS) * NOIP_PERIOD_MS
-    local atMs = grid + NOIP_KICK_OFFSET_MS
-    if atMs - nowMs < 1200 then return end
-    if noIpPlan and noIpPlan.atMs <= atMs then return end
-    noIpPlan = {sourceJob = game.JobId, atMs = atMs,
-        teleportAtMs = atMs + 10000,
-        reason = readyReason == "treeGone" and "noIpTreeGone" or "noIpNoTree"}
-    noIpNextAllowedAtMs = atMs + 60000
-    noIpEmitAtMs = nil
-    state.noIpSignals = (state.noIpSignals or 0) + 1
-    state.plan = noIpPlan
-end
-
-local function noIpUpdateBusyBeacon()
-    local char = player.Character
-    local humanoid = char and char:FindFirstChildOfClass("Humanoid")
+local MODE_WAVE = "rbxassetid://507770239"
+local MODE_POINT = "rbxassetid://507770453"
+local MODE_CHEER = "rbxassetid://507770677"
+local signaledMode = readGroupMode()
+local function signalMode(mode)
+    local character = player.Character
+    local humanoid = character and character:FindFirstChildOfClass("Humanoid")
     local animator = humanoid and humanoid:FindFirstChildOfClass("Animator")
-    if noIpBusyTrack and (not state.marketBusy
-        or noIpBusyAnimator ~= animator) then
-        noIpBusyTrack:Stop(0.05)
-        noIpBusyAnimation:Destroy()
-        noIpBusyTrack, noIpBusyAnimation, noIpBusyAnimator = nil, nil, nil
-    end
-    if state.marketBusy and animator and not noIpBusyTrack then
-        local animation = Instance.new("Animation")
-        animation.AnimationId = NOIP_WAVE
-        local track = animator:LoadAnimation(animation)
-        track.Priority = Enum.AnimationPriority.Idle
-        track.Looped = true
-        track:Play(0.05, 0.2, 1)
-        noIpBusyTrack, noIpBusyAnimation, noIpBusyAnimator = track,
-            animation, animator
-    end
-end
-
-local function noIpPlaySignal()
-    local char = player.Character
-    local humanoid = char and char:FindFirstChildOfClass("Humanoid")
-    local animator = humanoid and humanoid:FindFirstChildOfClass("Animator")
-    if not animator then return false end
-    local waveAnim = Instance.new("Animation")
-    local pointAnim = Instance.new("Animation")
-    waveAnim.AnimationId = NOIP_WAVE
-    pointAnim.AnimationId = NOIP_POINT
-    local ok, err = pcall(function()
-        local wave = animator:LoadAnimation(waveAnim)
-        local point = animator:LoadAnimation(pointAnim)
-        wave.Priority = Enum.AnimationPriority.Idle
-        point.Priority = Enum.AnimationPriority.Idle
-        wave.Looped = true
-        point.Looped = true
-        wave:Play(0.05, 0.2, 1)
+    if not animator then return end
+    local firstAnimation = Instance.new("Animation")
+    local cheerAnimation = Instance.new("Animation")
+    firstAnimation.AnimationId = mode == "OFF" and MODE_WAVE or MODE_POINT
+    cheerAnimation.AnimationId = MODE_CHEER
+    local ok = pcall(function()
+        local first = animator:LoadAnimation(firstAnimation)
+        local cheer = animator:LoadAnimation(cheerAnimation)
+        first.Priority = Enum.AnimationPriority.Idle
+        cheer.Priority = Enum.AnimationPriority.Idle
+        first:Play(0.05, 0.2, 1)
         task.wait(0.2)
-        if not state.active or state.mode ~= "ON" or tree() ~= nil then
-            wave:Stop(0.05)
-            return
-        end
-        point:Play(0.05, 0.2, 1)
-        noIpAcceptSignal(noIpNowMs())
-        while state.active and noIpPlan and noIpPlan.sourceJob == game.JobId
-            and state.mode == "ON" and tree() == nil
-            and noIpNowMs() < noIpPlan.atMs - 700 do
-            task.wait(0.2)
-        end
-        wave:Stop(0.05)
-        point:Stop(0.05)
+        cheer:Play(0.05, 0.2, 1)
+        task.wait(1.2)
+        first:Stop(0.05)
+        cheer:Stop(0.05)
     end)
-    waveAnim:Destroy()
-    pointAnim:Destroy()
-    if not ok then state.lastError = "NOIP animation: " .. tostring(err) end
-    return ok
+    firstAnimation:Destroy()
+    cheerAnimation:Destroy()
+    if ok then state.noIpModeSends = (state.noIpModeSends or 0) + 1 end
 end
-
-local function noIpPlayMode(mode)
-    local firstId = mode == "OFF" and NOIP_WAVE or NOIP_POINT
-    for _ = 1, 2 do
-        if not state.active or readGroupMode() ~= mode then return end
-        local char = player.Character
-        local humanoid = char and char:FindFirstChildOfClass("Humanoid")
-        local animator = humanoid and humanoid:FindFirstChildOfClass("Animator")
-        if not animator then return end
-        local firstAnim = Instance.new("Animation")
-        local cheerAnim = Instance.new("Animation")
-        firstAnim.AnimationId = firstId
-        cheerAnim.AnimationId = NOIP_CHEER
-        local ok, err = pcall(function()
-            local first = animator:LoadAnimation(firstAnim)
-            local cheer = animator:LoadAnimation(cheerAnim)
-            first.Priority = Enum.AnimationPriority.Idle
-            cheer.Priority = Enum.AnimationPriority.Idle
-            first:Play(0.05, 0.2, 1)
-            task.wait(0.2)
-            cheer:Play(0.05, 0.2, 1)
-            task.wait(1.1)
-            first:Stop(0.05)
-            cheer:Stop(0.05)
-        end)
-        firstAnim:Destroy()
-        cheerAnim:Destroy()
-        if not ok then
-            state.lastError = "NOIP mode animation: " .. tostring(err)
-            return
+task.spawn(function()
+    while state.active do
+        local mode = readGroupMode()
+        if (mode == "ON" or mode == "OFF") and mode ~= signaledMode then
+            signaledMode = mode
+            task.spawn(signalMode, mode)
         end
-        state.noIpModeSends = (state.noIpModeSends or 0) + 1
-        task.wait(0.2)
-    end
-end
-
-task.spawn(function()
-    while state.active do
-        local ok, err = pcall(function()
-            local localMode = readGroupMode()
-            if localMode ~= noIpLastMode then
-                noIpLastMode = localMode
-                task.spawn(noIpPlayMode, localMode)
-            end
-            for _, peer in ipairs(Players:GetPlayers()) do
-                if noIpNames[peer.Name] then
-                    local char = peer.Character
-                    local humanoid = char and char:FindFirstChildOfClass("Humanoid")
-                    local animator = humanoid and humanoid:FindFirstChildOfClass("Animator")
-                    if animator then
-                        local wave, point, cheer = false, false, false
-                        for _, track in ipairs(animator:GetPlayingAnimationTracks()) do
-                            local id = track.Animation and track.Animation.AnimationId
-                            if id == NOIP_WAVE then wave = true end
-                            if id == NOIP_POINT then point = true end
-                            if id == NOIP_CHEER then cheer = true end
-                        end
-                        local receivedMode
-                        if cheer and wave and not point then receivedMode = "OFF" end
-                        if cheer and point and not wave then receivedMode = "ON" end
-                        if receivedMode and receivedMode ~= noIpLastMode then
-                            noIpLastMode = receivedMode
-                            writefile(modeFile, receivedMode)
-                            state.noIpModeReceives =
-                                (state.noIpModeReceives or 0) + 1
-                        end
+        for _, peer in ipairs(Players:GetPlayers()) do
+            if peer ~= player and table.find(ALL_ACCOUNTS, peer.Name) then
+                local character = peer.Character
+                local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+                local animator = humanoid and humanoid:FindFirstChildOfClass("Animator")
+                if animator then
+                    local wave, point, cheer = false, false, false
+                    for _, track in ipairs(animator:GetPlayingAnimationTracks()) do
+                        local id = track.Animation and track.Animation.AnimationId
+                        if id == MODE_WAVE then wave = true end
+                        if id == MODE_POINT then point = true end
+                        if id == MODE_CHEER then cheer = true end
+                    end
+                    local received = cheer and wave and not point and "OFF"
+                        or cheer and point and not wave and "ON" or nil
+                    if received and received ~= signaledMode then
+                        signaledMode = received
+                        pcall(writefile, modeFile, received)
+                        state.noIpModeReceives = (state.noIpModeReceives or 0) + 1
                     end
                 end
             end
-        end)
-        if not ok then state.lastError = "NOIP mode: " .. tostring(err) end
-        task.wait(0.1)
-    end
-end)
-
-task.spawn(function()
-    while state.active do
-        local ok, err = pcall(function()
-            noIpUpdateBusyBeacon()
-            local nowMs = noIpNowMs()
-            noIpObserveGroup(nowMs)
-            local t = tree()
-            if state.mode ~= "ON" or t ~= nil
-                or workspace:GetAttribute("isVip") ~= VIP_OWNER_ID then
-                if t ~= nil or state.mode ~= "ON" then
-                    noIpPlan = nil
-                    noIpNextAllowedAtMs = 0
-                end
-                noIpEmitAtMs = nil
-            else
-                local signalable, busy = 0, state.marketBusy
-                for _, peer in ipairs(Players:GetPlayers()) do
-                    if noIpNames[peer.Name] then
-                        local char = peer.Character
-                        local humanoid = char and char:FindFirstChildOfClass("Humanoid")
-                        local animator = humanoid and humanoid:FindFirstChildOfClass("Animator")
-                        if animator then
-                            signalable += 1
-                            local wave, point = false, false
-                            for _, track in ipairs(animator:GetPlayingAnimationTracks()) do
-                                local id = track.Animation and track.Animation.AnimationId
-                                if id == NOIP_WAVE then wave = true end
-                                if id == NOIP_POINT then point = true end
-                            end
-                            if wave and not point then
-                                noIpWaveOnlySince[peer.Name] =
-                                    noIpWaveOnlySince[peer.Name] or nowMs
-                                if nowMs - noIpWaveOnlySince[peer.Name] >= 2000 then
-                                    busy = true
-                                end
-                            else
-                                noIpWaveOnlySince[peer.Name] = nil
-                            end
-                            if wave and point then noIpAcceptSignal(nowMs) end
-                        end
-                    end
-                end
-                noIpBusy = busy
-                local readyReason = noIpReadyReason(nowMs)
-                state.noIpReadyReason = readyReason
-                if noIpPlan and (busy or not readyReason) then
-                    noIpPlan = nil
-                    state.plan = nil
-                    noIpNextAllowedAtMs = 0
-                end
-                if noIpPlan and nowMs > noIpPlan.atMs + 500 then
-                    noIpPlan = nil
-                end
-                if not busy and signalable > 0 and not noIpPlan and not state.rejoining
-                    and nowMs >= noIpNextAllowedAtMs
-                    and readyReason then
-                    if not noIpEmitAtMs then
-                        local grid = math.ceil((nowMs - NOIP_EMIT_OFFSET_MS)
-                            / NOIP_PERIOD_MS) * NOIP_PERIOD_MS
-                        noIpEmitAtMs = grid + NOIP_EMIT_OFFSET_MS
-                    end
-                    if nowMs >= noIpEmitAtMs then
-                        local grid = noIpEmitAtMs - NOIP_EMIT_OFFSET_MS
-                        if nowMs <= grid + 900 then
-                            noIpEmitAtMs = nil
-                            noIpNextAllowedAtMs = nowMs + 10000
-                            task.spawn(noIpPlaySignal)
-                        else
-                            noIpEmitAtMs = nil
-                        end
-                    end
-                else
-                    noIpEmitAtMs = nil
-                end
-            end
-        end)
-        if not ok then state.lastError = "NOIP: " .. tostring(err) end
-        task.wait(0.1)
-    end
-    if noIpBusyTrack then
-        noIpBusyTrack:Stop(0.05)
-        noIpBusyAnimation:Destroy()
+        end
+        task.wait(0.15)
     end
 end)
 
 local function report()
     local t, hp = tree()
+    refreshOwnBedStatus()
+    local now = workspace:GetServerTimeNow()
     local root = rootPart()
+    if root and (root.Position - lastTreePos).Magnitude <= 30 then
+        if t and not state.observedTree then
+            state.observedTreeAt = now
+            if state.observedTreeGoneAt then
+                state.lastTreeRespawnSeconds = now - state.observedTreeGoneAt
+            end
+        elseif not t and state.observedTree then
+            state.observedTreeGoneAt = now
+            state.observedTreesDown = (state.observedTreesDown or 0) + 1
+            state.lastTreeUpSeconds = now - state.observedTreeAt
+        end
+        state.observedTree = t ~= nil
+    else
+        state.observedTree = nil
+        state.observedTreeGoneAt = nil
+    end
     state.treeHp = hp
-    local ownMinerReady = state.mode == "ON" and not state.marketBusy
-        and not state.rebirthBusy and not state.marketDone
+    state.treePresent = t ~= nil
+    local ownPositionReady = state.mode == "ON" and not state.rebirthBusy
         and player:GetAttribute("hasSpawned") == true
-        and root ~= nil and t ~= nil and heldAxe()
-        and (root.Position - t:GetPivot().Position).Magnitude <= 24
-    state.localMineReady = ownMinerReady
+        and root ~= nil and heldAxe()
+        and (root.Position - (t and t:GetPivot().Position or lastTreePos)).Magnitude <= MINE_RANGE
+    local ownMinerReady = ownPositionReady and t ~= nil
+    state.localMineReady = ownPositionReady
     state.mineAllowed = ownMinerReady
-    -- Server time aligns the animation rejoin signal across machines.
+    -- The shared tree-gone marker and server clock still schedule a group
+    -- rejoin when the local Node coordinator is unavailable.
     state.coordinatorOffsetMs = workspace:GetServerTimeNow() * 1000
         - os.clock() * 1000
-    local decoded = {plan = noIpPlan}
-    local present, ready = 1, ownMinerReady and 1 or 0
-    if ownMinerReady
-        and type(isfile) == "function" and type(readfile) == "function" then
+    state.coordinatorTreePresent = false
+    local decoded = {}
+    if requestFn then
+        local payload = game:GetService("HttpService"):JSONEncode({
+            name = player.Name, placeId = game.PlaceId, jobId = game.JobId,
+            treePresent = t ~= nil, hp = hp,
+            ready = state.mode == "ON" and not state.marketBusy
+                and not state.rebirthBusy
+                and (state.prepOwnBed == true or canBootstrapRejoin()),
+            mineReady = ownPositionReady,
+            marketDone = state.marketDone,
+        })
+        local ok, result = pcall(requestFn, {
+            Url = url .. "/status", Method = "POST",
+            Headers = {["Content-Type"] = "application/json"}, Body = payload,
+        })
+        if ok and result and (result.StatusCode == 200 or result.Status == 200) then
+            local parsed, response = pcall(function()
+                return HttpService:JSONDecode(result.Body)
+            end)
+            if parsed and type(response) == "table" then
+                decoded = response
+                state.coordinatorTreePresent = response.groupTreePresent == true
+                if type(decoded.nowMs) == "number" then
+                    state.coordinatorOffsetMs = decoded.nowMs - os.clock() * 1000
+                end
+                if state.lastError == "coordinator unavailable"
+                    or state.lastError == "HTTP request unavailable" then
+                    state.lastError = nil
+                end
+            else
+                state.lastError = "coordinator unavailable"
+            end
+        else
+            state.lastError = "coordinator unavailable"
+        end
+    end
+    local groupTreePresent = state.treePresent or state.coordinatorTreePresent
+    local groupBedsPending = state.prepOwnBed ~= true
+    if type(isfile) == "function" and type(readfile) == "function" then
         local serverNow = workspace:GetServerTimeNow()
         for _, name in ipairs(ALL_ACCOUNTS) do
+            if name ~= player.Name then
+                local file = "MinhducTree_Status_" .. name .. ".json"
+                if isfile(file) then
+                    local readOk, peer = pcall(function()
+                        return HttpService:JSONDecode(readfile(file))
+                    end)
+                    if readOk and type(peer) == "table"
+                        and peer.jobId == game.JobId
+                        and type(peer.at) == "number"
+                        and serverNow - peer.at < 6 then
+                        if peer.treePresent == true then
+                            groupTreePresent = true
+                        end
+                        if peer.mode == "ON" and peer.prepOwnBed ~= true then
+                            groupBedsPending = true
+                        end
+                    end
+                end
+            end
+        end
+    end
+    state.groupTreePresent = groupTreePresent
+    state.groupBedsPending = groupBedsPending
+    local serverPlayers = Players:GetPlayers()
+    local present, ready = #serverPlayers, ownPositionReady and 1 or 0
+    if type(isfile) == "function" and type(readfile) == "function" then
+        local serverNow = workspace:GetServerTimeNow()
+        for _, member in ipairs(serverPlayers) do
+            local name = member.Name
             if name ~= player.Name then
                 local file = "MinhducTree_Status_" .. name .. ".json"
                 if isfile(file) then
@@ -1116,19 +1741,34 @@ local function report()
                         and status.gameVipOwnerId == VIP_OWNER_ID
                         and type(status.at) == "number"
                         and serverNow - status.at < 5 then
-                        present += 1
                         if status.mineReady then ready += 1 end
                     end
                 end
             end
         end
     end
+    -- Replicated characters are visible on every computer in this VIP.
+    -- Local status files from another machine are unavailable.
+    ready = ownPositionReady and 1 or 0
+    for _, member in ipairs(serverPlayers) do
+        if member ~= player then
+            local character = member.Character
+            local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+            local peerRoot = character and character:FindFirstChild("HumanoidRootPart")
+            if humanoid and humanoid.Health > 0 and peerRoot
+                and character:FindFirstChild("Tools")
+                and character.Tools:FindFirstChild("God Axe")
+                and (peerRoot.Position - lastTreePos).Magnitude <= MINE_RANGE then
+                ready += 1
+            end
+        end
+    end
     state.groupPresent, state.groupReady = present, ready
-    local fullGroupReady = ownMinerReady and present == #ALL_ACCOUNTS
-        and ready == #ALL_ACCOUNTS
+    state.accountCount = present
+    local fullGroupReady = ownPositionReady and ready == present
     state.partialMining = ownMinerReady and not fullGroupReady
     state.mineAllowed = ownMinerReady
-    local nowMs = workspace:GetServerTimeNow() * 1000
+    local nowMs = os.clock() * 1000 + (state.coordinatorOffsetMs or 0)
     if t ~= nil and not state.sawTreeThisJob then
         state.sawTreeThisJob = true
         state.treeSeenAtMs = nowMs
@@ -1144,16 +1784,18 @@ local function report()
     -- visit to the same VIP. Only the marker for a tree seen by this run counts.
     if goneAtMs and (not state.treeSeenAtMs
         or goneAtMs < state.treeSeenAtMs) then goneAtMs = nil end
-    if not goneAtMs and t == nil and state.sawTreeThisJob
+    if not goneAtMs and t == nil and not groupTreePresent
+        and state.sawTreeThisJob
         and state.hits > 0 and type(writefile) == "function" then
         goneAtMs = math.floor(nowMs)
         pcall(writefile, goneFile, tostring(goneAtMs))
     end
     state.treeGoneAtMs = goneAtMs
     local localEmptyPlan
-    if t ~= nil then
+    if groupTreePresent or groupBedsPending then
         state.noTreeSinceMs = nil
-    elseif state.mode == "ON" and not state.marketBusy then
+    elseif state.mode == "ON" and not state.marketBusy
+        and not groupTreePresent and not groupBedsPending then
         state.noTreeSinceMs = state.noTreeSinceMs or nowMs
         local emptyFile = "Minhduc_Tree_Empty_" .. game.JobId .. ".txt"
         local emptyAtMs
@@ -1162,13 +1804,13 @@ local function report()
             local readOk, raw = pcall(readfile, emptyFile)
             if readOk then emptyAtMs = tonumber(raw) end
         end
-        if (not emptyAtMs or emptyAtMs < nowMs - 500)
+        if (not emptyAtMs or emptyAtMs < nowMs - REJOIN_GRACE_MS)
             and nowMs - state.noTreeSinceMs >= 60000
             and type(writefile) == "function" then
             emptyAtMs = math.ceil((nowMs + 6000) / 1000) * 1000
             pcall(writefile, emptyFile, tostring(emptyAtMs))
         end
-        if emptyAtMs and nowMs <= emptyAtMs + 500 then
+        if emptyAtMs and nowMs <= emptyAtMs + REJOIN_GRACE_MS then
             localEmptyPlan = {sourceJob = game.JobId, atMs = emptyAtMs,
                 teleportAtMs = emptyAtMs + 10000, reason = "noTree"}
         end
@@ -1178,31 +1820,32 @@ local function report()
     -- minersNotReady plan expires during partial mining.
     local localTreePlan
     if state.mode == "ON" and not state.marketBusy
-        and state.sawTreeThisJob and goneAtMs and t == nil then
+        and state.sawTreeThisJob and goneAtMs and t == nil
+        and not groupTreePresent and not groupBedsPending then
         local atMs = math.ceil((goneAtMs + 5000) / 1000) * 1000
         -- A stale marker must not hide a newer coordinator plan when the
         -- same VIP JobId survives a synchronized Kick.
-        if nowMs <= atMs + 500 then
+        if nowMs <= atMs + REJOIN_GRACE_MS then
             localTreePlan = {sourceJob = game.JobId, atMs = atMs,
                 teleportAtMs = atMs + 10000, reason = "treeGone"}
         end
     end
-    if t ~= nil then
+    if groupTreePresent then
         -- A tree can appear after a no-tree rejoin was scheduled. Never kick
         -- while a living tree is visible, even if the coordinator plan is old.
         state.plan = nil
-    elseif localTreePlan and not crossMachine then
+    elseif localTreePlan then
         state.plan = localTreePlan
-    elseif state.mode == "ON" and decoded.plan and decoded.plan.sourceJob == game.JobId
-        and decoded.plan.reason == "marketTransfer" then
-        state.plan = decoded.plan
     elseif state.mode == "ON" and decoded.plan
         and decoded.plan.sourceJob == game.JobId
-        and decoded.plan.reason ~= "minersNotReady" then
+        and decoded.plan.reason ~= "minersNotReady"
+        and decoded.plan.reason ~= "marketTransfer" then
         state.plan = decoded.plan
-    elseif localEmptyPlan and not crossMachine then
+    elseif localEmptyPlan then
         state.plan = localEmptyPlan
-    else
+    elseif not (state.plan and state.plan.sourceJob == game.JobId
+        and nowMs <= state.plan.atMs + REJOIN_GRACE_MS) then
+        -- Keep a received plan long enough for a delayed timer to fire.
         state.plan = nil
     end
 end
@@ -1229,17 +1872,60 @@ end
 local function saveStatus()
     if type(writefile) ~= "function" then return end
     local cfg = getConfig()
+    local root = rootPart()
+    local availableWishes
+    local wishFile = "Minhduc_AutoWish_Status_" .. player.Name .. ".json"
+    if type(isfile) == "function" and type(readfile) == "function"
+        and isfile(wishFile) then
+        local ok, wishStatus = pcall(function()
+            return HttpService:JSONDecode(readfile(wishFile))
+        end)
+        if ok and type(wishStatus) == "table"
+            and wishStatus.player == player.Name
+            and wishStatus.wishCounterVersion == 2
+            and type(wishStatus.at) == "number"
+            and workspace:GetServerTimeNow() - wishStatus.at < 15 then
+            availableWishes = wishStatus.wishes
+        end
+    end
     pcall(writefile, "MinhducTree_Status_" .. player.Name .. ".json",
         HttpService:JSONEncode({
             player = player.Name, jobId = game.JobId, mode = state.mode,
             privateServerId = game.PrivateServerId,
             gameVipOwnerId = workspace:GetAttribute("isVip"),
-            phase = state.phase, treeHp = state.treeHp, hits = state.hits,
+            phase = state.phase, treeHp = state.treeHp,
+            treePresent = state.treePresent,
+            observedTreesDown = state.observedTreesDown,
+            lastTreeUpSeconds = state.lastTreeUpSeconds,
+            lastTreeRespawnSeconds = state.lastTreeRespawnSeconds,
+            groupTreePresent = state.groupTreePresent, hits = state.hits,
+            groupBedsPending = state.groupBedsPending,
+            swingWaitSeconds = state.swingWait,
             starBagCount = starBagCount(),
             axeHeld = heldAxe(), axeSlot = toolSlot("God Axe"),
             axeBagCount = select(2, inventoryIndex("God Axe")),
             goldCount = select(2, inventoryIndex("Gold")),
             crystalCount = select(2, inventoryIndex("Crystal Chunk")),
+            essenceChestCount = select(2, inventoryIndex("Essence Chest")),
+            essenceChestBusy = state.essenceChestBusy,
+            essenceChestPurchases = state.essenceChestPurchases,
+            essenceChestDrops = state.essenceChestDrops,
+            essenceChestHits = state.essenceChestHits,
+            essenceChestTargetId = state.essenceChestTargetId,
+            essenceChestError = state.essenceChestError,
+            spiritKeysInBag = select(2, inventoryIndex("Spirit Key")),
+            spiritKeysInMarket = state.spiritKeysInMarket,
+            spiritKeysSecured = state.spiritKeysSecured,
+            spiritKeysListed = state.spiritKeysListed,
+            spiritKeyListPrice = state.spiritKeyListPrice,
+            spiritKeyListError = state.spiritKeyListError,
+            spiritKeyDepositPending = state.spiritKeyDepositPending,
+            spiritKeySecureError = state.spiritKeySecureError,
+            prepOldBeds = state.prepOldBeds,
+            prepOwnBed = state.prepOwnBed,
+            treeDistance = root and (root.Position - lastTreePos).Magnitude,
+            treeRootPosition = root and tostring(root.Position),
+            prepBedError = state.prepBedError,
             axeMojoRecipe = itemData and itemData["God Axe"]
                 and itemData["God Axe"].mojoRecipe == true,
             axeUnlocked = gameUtil and gameUtil.Data
@@ -1250,6 +1936,13 @@ local function saveStatus()
                 and itemData["God Axe"].mojoCost,
             pickupAttempts = state.pickupAttempts, purchases = state.purchases,
             axesCrafted = state.axesCrafted, meatEaten = state.meatEaten,
+            health = (player.Character
+                and player.Character:FindFirstChildOfClass("Humanoid")
+                and player.Character:FindFirstChildOfClass("Humanoid").Health),
+            cookedMeatCount = select(2, inventoryIndex("Cooked Meat")),
+            pickupHasTarget = state.pickupHasTarget,
+            marketMeatBought = state.marketMeatBought,
+            marketMeatError = state.marketMeatError,
             marketBusy = state.marketBusy, marketPending = state.marketPending,
             marketDone = state.marketDone,
             marketBought = state.marketBought, marketSpent = state.marketSpent,
@@ -1262,6 +1955,30 @@ local function saveStatus()
             marketScriptVersion = state.marketScriptVersion,
             marketDirectMoves = state.marketDirectMoves,
             marketNeedsRejoin = state.marketNeedsRejoin,
+            marketSnipeItem = state.marketSnipeItem,
+            marketSnipeMaxPrice = state.marketSnipeMaxPrice,
+            marketSnipeBuys = state.marketSnipeBuys,
+            marketSnipeQueries = state.marketSnipeQueries,
+            marketSnipeReplies = state.marketSnipeReplies,
+            marketSnipeLastQueryAt = state.marketSnipeLastQueryAt,
+            marketSnipeLastReplyAt = state.marketSnipeLastReplyAt,
+            marketSnipeBought = state.marketSnipeBought,
+            marketSnipeSpent = state.marketSnipeSpent,
+            marketSnipeLastItem = state.marketSnipeLastItem,
+            marketSnipeLastQty = state.marketSnipeLastQty,
+            marketSnipeLastPrice = state.marketSnipeLastPrice,
+            marketSnipeLastSellerId = state.marketSnipeLastSellerId,
+            marketSnipeError = state.marketSnipeError,
+            marketWebhookSent = state.marketWebhookSent,
+            marketWebhookError = state.marketWebhookError,
+            marketWebhookPending = state.marketWebhookPending,
+            marketWebhookMentionedEveryone = state.marketWebhookMentionedEveryone,
+            marketWebhookLastMessageId = state.marketWebhookLastMessageId,
+            marketWallet = state.marketWallet,
+            marketReserve = state.marketReserve,
+            marketSnipeEntityId = state.marketSnipeEntityId,
+            marketSnipeBootstrapped = state.marketSnipeBootstrapped,
+            marketSnipeWithdrawn = state.marketSnipeWithdrawn,
             rebirthEnabled = rebirthEnabled(player.Name, cfg),
             marketEnabled = coinTransferEnabled(player.Name, cfg),
             marketThreshold = cfg.coinTransfer.threshold,
@@ -1278,10 +1995,16 @@ local function saveStatus()
             level = gameUtil and gameUtil.Data and gameUtil.Data.level,
             mojo = gameUtil and gameUtil.Data and gameUtil.Data.mojo,
             coins = gameUtil and gameUtil.Data and gameUtil.Data.coins,
-            wishes = gameUtil and gameUtil.Data and gameUtil.Data.wishes,
+            wishes = availableWishes,
+            wishDataRaw = gameUtil and gameUtil.Data and gameUtil.Data.wishes,
             rebirths = gameUtil and gameUtil.Data and gameUtil.Data.rebirths,
             spawned = player:GetAttribute("hasSpawned") == true,
             rebirthBusy = state.rebirthBusy, rebirthsDone = state.rebirthsDone,
+            mojoUnlocksDone = state.mojoUnlocksDone,
+            mojoUnlockError = state.mojoUnlockError,
+            mojoUnlocksComplete = mojoUnlocksComplete(),
+            mojoLastPurchase = state.mojoLastPurchase,
+            storageEssenceMode = state.storageEssenceMode,
             kickAtMs = state.kickAtMs, teleportAtMs = state.teleportAtMs,
             planReceivedAtMs = state.planReceivedAtMs,
             plannedKickAtMs = state.plannedKickAtMs,
@@ -1290,125 +2013,13 @@ local function saveStatus()
             rejoinAttempts = state.rejoinAttempts,
             teleportStaggerSeconds = USER_CONFIG.teleportStaggerSeconds or 0,
             rejoinTimerVersion = state.rejoinTimerVersion,
-            noIpSignals = state.noIpSignals,
-            noIpPresent = state.noIpPresent,
-            noIpAnimatedPresent = state.noIpAnimatedPresent,
-            noIpQuietSeconds = state.noIpQuietSeconds,
-            noIpReadyReason = state.noIpReadyReason,
-            noIpLastGroupChangeAtMs = state.noIpLastGroupChangeAtMs,
-            noIpClockFallbacks = state.noIpClockFallbacks,
-            noIpModeSends = state.noIpModeSends,
-            noIpModeReceives = state.noIpModeReceives,
             rejoinSkippedTree = state.rejoinSkippedTree,
             lastError = state.lastError,
         }))
 end
 
-local function attemptRejoin(plan)
-    if plan.reason == "noIpNoTree" then
-        noIpObserveGroup(noIpNowMs())
-    end
-    if plan.reason == "noIpNoTree"
-        and (tree() ~= nil or not noIpReadyReason(noIpNowMs())) then
-        noIpPlan = nil
-        state.plan = nil
-        noIpNextAllowedAtMs = 0
-        return
-    end
-    if state.mode ~= "ON" then return end
-    if state.lastAttemptedPlanKey == rejoinPlanKey(plan) then
-        state.plan = nil
-        return
-    end
-    local nowMs = workspace:GetServerTimeNow() * 1000
-    if nowMs > plan.atMs + 500 then
-        state.stalePlanSkipped = (state.stalePlanSkipped or 0) + 1
-        state.plan = nil
-        return
-    end
-    if tree() ~= nil then
-        state.plan = nil
-        state.rejoining = false
-        state.rejoinSkippedTree += 1
-        saveStatus()
-        return
-    end
-    if state.rejoining then return end
-    if os.clock() - lastKickAttempt < 6 then return end
-    lastKickAttempt = os.clock()
-    armQueue()
-    state.rejoining = true
-    state.phase = "rejoining VIP"
-    state.rejoinAttempts += 1
-    state.kickAtMs = workspace:GetServerTimeNow() * 1000
-    state.kickDriftMs = state.kickAtMs - plan.atMs
-    local ok, err = pcall(function()
-        if tree() ~= nil then
-            state.plan = nil
-            state.rejoining = false
-            state.rejoinSkippedTree += 1
-            saveStatus()
-            return
-        end
-        saveStatus()
-        local key = rejoinPlanKey(plan)
-        state.lastAttemptedPlanKey = key
-        if type(writefile) == "function" then
-            pcall(writefile, rejoinAttemptFile,
-                HttpService:JSONEncode({key = key, jobId = game.JobId,
-                    atMs = plan.atMs, kickAtMs = state.kickAtMs}))
-        end
-        player:Kick("\nRejoining...")
-        -- 0.3 s repeatedly returned to the same VIP JobId even when the
-        -- group kicked together. Test a short disconnect gap; 20 s stopped
-        -- this Lua VM before it could call Teleport.
-        task.wait(USER_CONFIG.postKickWaitSeconds
-            + index * (USER_CONFIG.teleportStaggerSeconds or 0))
-        state.teleportAtMs = workspace:GetServerTimeNow() * 1000
-        state.phase = "teleport requested"
-        saveStatus()
-        TeleportService:Teleport(game.PlaceId, player, nil)
-    end)
-    if not ok then
-        state.lastError = "rejoin: " .. tostring(err)
-        state.rejoining = false
-        state.lastAttemptedPlanKey = nil
-        if type(writefile) == "function" then
-            pcall(writefile, rejoinAttemptFile, "")
-        end
-        saveStatus()
-    end
-end
-
-local function scheduleRejoin(plan)
-    if not plan or not state.coordinatorOffsetMs then return end
-    local key = rejoinPlanKey(plan)
-    if state.lastAttemptedPlanKey == key then return end
-    if workspace:GetServerTimeNow() * 1000 > plan.atMs + 500 then
-        state.stalePlanSkipped = (state.stalePlanSkipped or 0) + 1
-        state.plan = nil
-        return
-    end
-    if state.scheduledRejoinKey == key then return end
-    state.scheduledRejoinKey = key
-    state.planReceivedAtMs = workspace:GetServerTimeNow() * 1000
-    state.plannedKickAtMs = plan.atMs
-    -- A separate timer keeps each Kick aligned to the animation plan.
-    task.spawn(function()
-        while state.active and state.scheduledRejoinKey == key do
-            local remaining = plan.atMs
-                - (workspace:GetServerTimeNow() * 1000)
-            if remaining <= 0 then break end
-            task.wait(math.min(remaining / 1000, 0.05))
-        end
-        local current = state.plan
-        if state.active and state.scheduledRejoinKey == key
-            and current and current.sourceJob == plan.sourceJob
-            and current.atMs == plan.atMs then
-            attemptRejoin(plan)
-        end
-    end)
-end
+local function attemptRejoin() end
+local function scheduleRejoin() end
 
 local function tryRebirth()
     local cfg = getConfig()
@@ -1416,12 +2027,31 @@ local function tryRebirth()
     if state.mode ~= "ON" or state.marketBusy or state.marketPending
         or state.marketDone or state.rejoining or state.rebirthBusy then return end
     if player:GetAttribute("hasSpawned") ~= true then return end
+    -- A rebirth before the first Bed is placed strands a new account at
+    -- SpawnGui with no Bed Spawn option and no nearby Essence to level up.
+    if state.prepOwnBed ~= true then return end
     if not loadPackets() or not gameUtil.Data then return end
     local data = gameUtil.Data
-    if (data.mojo or 0) >= cfg.rebirth.stopAtMojo
-        or (data.level or 0) < 100 then return end
+    if (data.level or 0) < 100 then return end
+    if (data.mojo or 0) >= cfg.rebirth.stopAtMojo then return end
+    if affordableMojoUnlock() then
+        -- Spend available Mojo on required unlocks before rebirthing again.
+        return
+    end
     if coinTransferEnabled(player.Name, cfg)
         and (data.coins or 0) >= cfg.coinTransfer.threshold then return end
+    if select(2, inventoryIndex("Spirit Key")) > 0
+        or state.spiritKeyDepositPending then
+        if type(state.secureSpiritKeys) ~= "function" then
+            state.spiritKeySecureError = "Market Spirit Key protection is unavailable"
+            return
+        end
+        local secured, reason = state.secureSpiritKeys()
+        if not secured then
+            state.spiritKeySecureError = reason or "Spirit Key deposit not confirmed"
+            return
+        end
+    end
     if os.clock() - lastRebirthAttempt < 45 then return end
     lastRebirthAttempt = os.clock()
     local beforeMojo, beforeRebirths = data.mojo or 0, data.rebirths or 0
@@ -1456,29 +2086,31 @@ end
 
 task.spawn(function()
     while state.active do
+        local cycleStarted = os.clock()
         local ok, err = pcall(function()
             local t, hp = tree()
             state.treeHp = hp
-            if state.mode ~= "ON" then
+            if state.mode ~= "ON" and state.mode ~= "PREP" then
                 state.phase = state.mode == "WAIT_VIP"
-                    and "waiting for game VIP" or "OFF at star"
-            elseif state.marketBusy then
-                state.phase = "market transfer"
+                    and "waiting for game VIP" or state.mode
             elseif state.rebirthBusy then
                 state.phase = "rebirthing"
-            elseif state.marketDone then
-                state.phase = "market complete - waiting for group rejoin"
             elseif player:GetAttribute("hasSpawned") ~= true then
                 state.phase = "waiting for Bed Spawn near tree"
-            elseif t then
+            elseif t or state.mode == "PREP"
+                or (state.mode == "ON" and state.prepOwnBed ~= true) then
                 local root = rootPart()
                 if root then
-                    local distance = (root.Position - t:GetPivot().Position).Magnitude
-                    moveToTree(t)
-                    state.phase = distance > 24 and "moving to tree"
+                    local target = t and t:GetPivot().Position or lastTreePos
+                    local distance = (root.Position - target).Magnitude
+                    if not state.prepBedTargetId then moveToTree(t) end
+                    state.phase = distance > MINE_RANGE and "moving to tree"
+                        or (state.mode == "PREP" and "waiting at tree"
                         or (state.mineAllowed and "mining"
-                            or ("waiting for all " .. #ALL_ACCOUNTS .. " miners"))
-                    if distance <= 24 and state.mineAllowed and (not state.swingLimit
+                                or ("waiting for all " .. #Players:GetPlayers() .. " miners")))
+                    if state.mode == "ON" and distance <= MINE_RANGE
+                        and not state.essenceChestBusy
+                        and state.mineAllowed and (not state.swingLimit
                         or state.hits < state.swingLimit) then
                         swing(t)
                     end
@@ -1486,21 +2118,44 @@ task.spawn(function()
                     state.phase = "waiting for Bed Spawn near tree"
                 end
             elseif not state.plan then
-                state.phase = "no tree: " .. tostring(state.noIpPresent or 0)
-                    .. "/" .. tostring(#ALL_ACCOUNTS) .. " joined; quiet "
-                    .. tostring(state.noIpQuietSeconds or 0) .. "/20s"
+                if state.pickupHasTarget then
+                    state.phase = "collecting drops"
+                elseif not state.pickupMoveActive then
+                    moveToTree(nil)
+                    local root = rootPart()
+                    state.phase = root
+                        and (root.Position - lastTreePos).Magnitude < MINE_RANGE
+                        and "waiting at tree" or "returning to tree"
+                else
+                    state.phase = "collecting drops"
+                end
             end
         end)
         if not ok then state.lastError = tostring(err) end
-        task.wait(state.swingWait)
+        task.wait(math.max(0.01, state.swingWait - (os.clock() - cycleStarted)))
+    end
+end)
+
+task.spawn(function()
+    while state.active do
+        local ok, err = pcall(prepareBeds)
+        if not ok then state.prepBedError = tostring(err) end
+        task.wait(0.4)
+    end
+end)
+
+task.spawn(function()
+    while state.active do
+        local ok, err = pcall(bootstrapEssenceChest)
+        if not ok then state.essenceChestError = tostring(err) end
+        task.wait(0.35)
     end
 end)
 
 task.spawn(function()
     while state.active do
         local ok, err = pcall(function()
-            if state.mode == "ON" and not state.marketBusy
-                and not state.rebirthBusy and not state.marketDone
+            if state.mode == "ON" and not state.rebirthBusy
                 and player:GetAttribute("hasSpawned") == true then pickup() end
         end)
         if not ok then state.lastError = tostring(err) end
@@ -1522,11 +2177,25 @@ end)
 task.spawn(function()
     while state.active do
         local ok, err = pcall(function()
-            if state.mode == "ON" and not state.marketBusy
-                and not state.rebirthBusy and not state.marketDone
+            if (state.mode == "ON" or state.mode == "OFF"
+                or state.mode == "PREP")
+                and not state.rebirthBusy
                 and player:GetAttribute("hasSpawned") == true then
-                ensureHealth()
-                ensureAxe()
+                state.healthBusy = true
+                local healthOk, healthError = pcall(ensureHealth)
+                state.healthBusy = false
+                if not healthOk then error(healthError) end
+                if not state.marketBusy then
+                    if select(2, inventoryIndex("Cooked Meat")) < 1 then
+                        if type(state.buyMarketMeat) == "function" then
+                            state.buyMarketMeat()
+                        end
+                        if select(2, inventoryIndex("Cooked Meat")) < 2 then
+                            buyFromShop("Cooked Meat")
+                        end
+                    end
+                    ensureAxe()
+                end
             end
         end)
         if not ok then state.lastError = tostring(err) end
@@ -1544,6 +2213,16 @@ end)
 
 task.spawn(function()
     while state.active do
+        if state.mode == "ON" and not state.rejoining then
+            local ok, err = pcall(ensureMojoUnlocks)
+            if not ok then state.mojoUnlockError = tostring(err) end
+        end
+        task.wait(5)
+    end
+end)
+
+task.spawn(function()
+    while state.active do
         local ok, err = pcall(function()
             report()
             saveStatus()
@@ -1551,7 +2230,7 @@ task.spawn(function()
             scheduleRejoin(plan)
             plan = state.plan
             if plan and state.coordinatorOffsetMs
-                and workspace:GetServerTimeNow() * 1000 >= plan.atMs then
+                and os.clock() * 1000 + state.coordinatorOffsetMs >= plan.atMs then
                 attemptRejoin(plan)
             end
         end)
@@ -1560,7 +2239,7 @@ task.spawn(function()
     end
 end)
 
-log("loaded; role=" .. (player.Name == USER_CONFIG.lootPlayer and "items" or "miner #" .. index))
+log("loaded; role=" .. (player.Name == LOOT_PLAYER and "items" or "Essence #" .. index))
 task.spawn(function()
     for _ = 1, 5 do
         if not state.active then return end
@@ -1582,6 +2261,7 @@ task.spawn(function()
     end
 end)
 
+
 ]====]
 local BED_SOURCE = [====[
 
@@ -1589,14 +2269,15 @@ local BED_SOURCE = [====[
 --  AUTO SPAWN BED (Bản chuẩn tuyệt đối - Khóa vĩnh viễn nút Bed Spawn)
 --  Tự động hồi sinh tại giường (BedButton)
 --  Khóa vĩnh viễn nút BedButton không bao giờ bị ẩn trên màn hình
---  Đợi chết xong hoàn toàn & màn hình SpawnGui mở ổn định mới spawn
---  Chờ hồi chiêu 90s của giường, không bao giờ spawn thường (PlayButton)
+--  Đợi Bed của acc và màn hình SpawnGui đồng bộ mới spawn
+--  Acc VIP1 thiếu Bed được Play để dựng lại Bed, kể cả sau khi chết.
+--  Khi Bed đã có, chờ hồi chiêu và chỉ dùng Bed Spawn.
 --  Lưu config tự động vào executor workspace (Minhduc_AutoSpawnBed_Config.txt)
 --  Mặc định BẬT Auto Spawn Bed, hiển thị đếm ngược khi chờ hồi chiêu
 --==============================
 
 local INTERVAL = 1
-local SPAWN_STABILIZE_DELAY = 1.5 -- Đợi 1.5 giây sau khi SpawnGui mở để game & server đồng bộ hoàn toàn
+local SPAWN_STABILIZE_DELAY = 5 -- Chờ Bed và dữ liệu server đồng bộ sau Teleport
 
 getgenv().AutoSpawnSession = (getgenv().AutoSpawnSession or 0) + 1
 local SESSION = getgenv().AutoSpawnSession
@@ -1735,6 +2416,83 @@ task.spawn(function()
 		local sg = PlayerGui:FindFirstChild("SpawnGui")
 		return sg ~= nil and sg.Enabled == true
 	end
+	local FIRST_PLAY_ACCOUNTS = {
+		Jupiterjoker2077 = true,
+		minhduc137clone1 = true,
+		minhduc137clone2 = true,
+		minhduc137clone3 = true,
+		minhducc137clone4 = true,
+		minhducc137clone5 = true,
+		minhduc137clone6 = true,
+		minhducc137clone7 = true,
+		minhducc137clone8 = true,
+		minhducc137clone9 = true,
+		minhducc137clone10 = true,
+		ASFMAREC = true,
+	}
+	local firstPlayFile = "Minhduc_Tree_First_Play_" .. Player.Name .. ".txt"
+	local firstPlayDone = type(isfile) == "function" and isfile(firstPlayFile)
+	local firstPlayGuiAt, firstPlaySentAt = nil, -100
+	local function ownBedExists()
+		local beds = workspace:FindFirstChild("Deployables")
+		if not beds then return false end
+		for _, bed in ipairs(beds:GetChildren()) do
+			if bed.Name == "Bed"
+				and tonumber(bed:GetAttribute("owner")) == Player.UserId then
+				return true
+			end
+		end
+		return false
+	end
+	local function startFirstPlay()
+		if not FIRST_PLAY_ACCOUNTS[Player.Name]
+			or Player:GetAttribute("hasSpawned") == true then return false end
+		if not isSpawnGuiOpen() then
+			firstPlayGuiAt = nil
+			return false
+		end
+		if ownBedExists() then return false end
+		firstPlayGuiAt = firstPlayGuiAt or os.clock()
+		if os.clock() - firstPlayGuiAt < 20
+			or os.clock() - firstPlaySentAt < 8 then return false end
+		local sg = PlayerGui:FindFirstChild("SpawnGui")
+		local btn = sg and sg:FindFirstChild("PlayButton", true)
+		if not btn or not btn:IsA("GuiButton") then return false end
+		firstPlaySentAt = os.clock()
+		local fired = false
+		if type(getconnections) == "function" then
+			for _, signal in ipairs({btn.Activated, btn.MouseButton1Click}) do
+				local ok, conns = pcall(getconnections, signal)
+				if ok and conns then
+					for _, connection in ipairs(conns) do
+						if type(connection.Function) == "function" then
+							task.spawn(connection.Function)
+							fired = true
+							break
+						end
+					end
+				end
+				if fired then break end
+			end
+		end
+		if not fired and type(firesignal) == "function" then
+			local ok = pcall(firesignal, btn.Activated)
+			fired = ok
+		end
+		if not fired then
+			local ok = pcall(function()
+				local VIM = game:GetService("VirtualInputManager")
+				local pos = btn.AbsolutePosition + btn.AbsoluteSize / 2
+					+ GuiService:GetGuiInset()
+				VIM:SendMouseButtonEvent(pos.X, pos.Y, 0, true, game, 0)
+				task.wait(0.05)
+				VIM:SendMouseButtonEvent(pos.X, pos.Y, 0, false, game, 0)
+			end)
+			fired = ok
+		end
+		if fired then print("[AutoSpawn Bed] First Play for " .. Player.Name) end
+		return fired
+	end
 
 	-- Theo dõi cái chết của nhân vật để reset timer
 	local function hookHumanoid(hum)
@@ -1754,7 +2512,7 @@ task.spawn(function()
 		if hum then hookHumanoid(hum) end
 	end)
 
-	-- Kiểm tra màn hình spawn đã mở và ổn định đủ thời gian chưa
+	-- Chỉ bấm khi màn hình spawn và Bed của chính acc đã tải xong.
 	local function isSpawnReady()
 		if not isSpawnGuiOpen() then
 			spawnGuiOpenedTime = 0
@@ -1768,6 +2526,7 @@ task.spawn(function()
 		if os.clock() - spawnGuiOpenedTime < SPAWN_STABILIZE_DELAY then
 			return false
 		end
+		if not ownBedExists() then return false end
 		return true
 	end
 
@@ -1968,8 +2727,8 @@ task.spawn(function()
 	gui.DisplayOrder = 999
 
 	local frame = Instance.new("Frame")
-	frame.Size = UDim2.fromOffset(218, 196)
-	frame.Position = UDim2.new(0, 20, 0.5, -98)
+	frame.Size = UDim2.fromOffset(218, 194)
+	frame.Position = UDim2.new(0, 20, 0.5, -97)
 	frame.BackgroundColor3 = Color3.fromRGB(25, 25, 30)
 	frame.BorderSizePixel = 0
 	frame.Parent = gui
@@ -1988,7 +2747,7 @@ task.spawn(function()
 
 	local groupBtn = Instance.new("TextButton")
 	groupBtn.Name = "TreeGroupButton"
-	groupBtn.Size = UDim2.new(1, -12, 0, 34)
+	groupBtn.Size = UDim2.fromOffset(66, 34)
 	groupBtn.Position = UDim2.fromOffset(6, 46)
 	groupBtn.BorderSizePixel = 0
 	groupBtn.AutoButtonColor = false
@@ -1997,6 +2756,14 @@ task.spawn(function()
 	groupBtn.TextColor3 = Color3.new(1, 1, 1)
 	groupBtn.Parent = frame
 	Instance.new("UICorner", groupBtn).CornerRadius = UDim.new(0, 6)
+	local wishBtn = groupBtn:Clone()
+	wishBtn.Name = "TreeWishButton"
+	wishBtn.Position = UDim2.fromOffset(76, 46)
+	wishBtn.Parent = frame
+	local crystalBtn = groupBtn:Clone()
+	crystalBtn.Name = "TreePrepButton"
+	crystalBtn.Position = UDim2.fromOffset(146, 46)
+	crystalBtn.Parent = frame
 
 	local rebirthBtn = Instance.new("TextButton")
 	rebirthBtn.Name = "AutoRebirthButton"
@@ -2010,10 +2777,23 @@ task.spawn(function()
 	rebirthBtn.Parent = frame
 	Instance.new("UICorner", rebirthBtn).CornerRadius = UDim.new(0, 6)
 
+	local crystalLabel = Instance.new("TextLabel")
+	crystalLabel.Name = "TreePrepStatusLabel"
+	crystalLabel.Size = UDim2.new(1, -12, 0, 28)
+	crystalLabel.Position = UDim2.fromOffset(6, 126)
+	crystalLabel.BackgroundColor3 = Color3.fromRGB(35, 52, 62)
+	crystalLabel.BorderSizePixel = 0
+	crystalLabel.Font = Enum.Font.GothamBold
+	crystalLabel.TextSize = 11
+	crystalLabel.TextColor3 = Color3.fromRGB(136, 230, 255)
+	crystalLabel.Text = "Về cây: chờ chọn mode"
+	crystalLabel.Parent = frame
+	Instance.new("UICorner", crystalLabel).CornerRadius = UDim.new(0, 6)
+
 	local wishLabel = Instance.new("TextLabel")
 	wishLabel.Name = "TotalWishLabel"
 	wishLabel.Size = UDim2.new(1, -12, 0, 28)
-	wishLabel.Position = UDim2.fromOffset(6, 126)
+	wishLabel.Position = UDim2.fromOffset(6, 160)
 	wishLabel.BackgroundColor3 = Color3.fromRGB(38, 40, 50)
 	wishLabel.BorderSizePixel = 0
 	wishLabel.Font = Enum.Font.GothamBold
@@ -2026,7 +2806,7 @@ task.spawn(function()
 	local bagLabel = Instance.new("TextLabel")
 	bagLabel.Name = "StarBagCountLabel"
 	bagLabel.Size = UDim2.new(1, -12, 0, 30)
-	bagLabel.Position = UDim2.fromOffset(6, 160)
+	bagLabel.Position = UDim2.fromOffset(6, 194)
 	bagLabel.BackgroundColor3 = Color3.fromRGB(38, 40, 50)
 	bagLabel.BorderSizePixel = 0
 	bagLabel.Font = Enum.Font.GothamBlack
@@ -2086,6 +2866,12 @@ task.spawn(function()
 	local BAG_CACHE_PREFIX = "Minhduc_Tree_StarBag_"
 	local recordBagCount
 	local wishAccounts = {}
+	local wishDisplayAccounts = {}
+	local completionAccounts = {}
+	local completionAccounts = {}
+	for _, name in ipairs({"Jupiterjoker2077", "minhduc137clone1", "minhduc137clone2", "minhduc137clone3", "minhducc137clone4", "minhducc137clone5", "minhduc137clone6", "minhducc137clone7", "minhducc137clone8", "minhducc137clone9", "minhducc137clone10", "ASFMAREC"}) do
+		completionAccounts[#completionAccounts + 1] = name
+	end
 	local autoWishEnabled = false
 	local autoWishThreshold = math.huge
 	local wishSendInterval = 0.5
@@ -2109,6 +2895,11 @@ task.spawn(function()
 	local function refreshWishes()
 		if os.clock() - lastWishRefresh < 4 then return end
 		lastWishRefresh = os.clock()
+		wishDisplayAccounts = {}
+		for _, member in ipairs(Players:GetPlayers()) do
+			wishDisplayAccounts[#wishDisplayAccounts + 1] = member.Name
+		end
+		table.sort(wishDisplayAccounts)
 		if #wishAccounts == 0 and type(isfile) == "function"
 			and type(readfile) == "function" and isfile(WISH_SETTINGS_FILE) then
 			local ok, settings = pcall(function()
@@ -2135,23 +2926,46 @@ task.spawn(function()
 			wishLabel.Text = "Wish thực có: chờ danh sách acc"
 			return
 		end
-		local available, availableKnown = 0, 0
-		for _, name in ipairs(wishAccounts) do
-			local current, currentAt = readStatFile(
-				"Minhduc_AutoWish_Status_" .. name .. ".json", name, "wishes", 2)
-			if current ~= nil and workspace:GetServerTimeNow() - currentAt <= 15 then
-				available += current
-				availableKnown += 1
+		local function sumAccounts(accounts)
+			local total, known = 0, 0
+			for _, name in ipairs(accounts) do
+				local current, currentAt = readStatFile(
+					"Minhduc_AutoWish_Status_" .. name .. ".json",
+					name, "wishes", 2)
+				if current ~= nil
+					and workspace:GetServerTimeNow() - currentAt <= 15 then
+					total += current
+					known += 1
+				end
+			end
+			return total, known
+		end
+		availableWishes, knownAvailable = sumAccounts(wishAccounts)
+		local displayWishes, displayKnown = sumAccounts(wishDisplayAccounts)
+		local online = 0
+		if type(isfile) == "function" and type(readfile) == "function" then
+			for _, name in ipairs(wishDisplayAccounts) do
+				local file = "MinhducTree_Status_" .. name .. ".json"
+				if isfile(file) then
+					local ok, status = pcall(function()
+						return HttpService:JSONDecode(readfile(file))
+					end)
+					if ok and type(status) == "table"
+						and status.player == name
+						and type(status.at) == "number"
+						and workspace:GetServerTimeNow() - status.at <= 15 then
+						online += 1
+					end
+				end
 			end
 		end
-		if availableKnown == #wishAccounts then
+		if displayKnown == #wishDisplayAccounts then
 			wishLabel.Text = string.format("Tổng Wish: %d (%d/%d acc)",
-				available, availableKnown, #wishAccounts)
+				displayWishes, online, #wishDisplayAccounts)
 		else
-			wishLabel.Text = string.format("Wish tạm: %d (%d/%d acc)",
-				available, availableKnown, #wishAccounts)
+			wishLabel.Text = string.format("Wish ≥%d (%d/%d acc)",
+				displayWishes, online, #wishDisplayAccounts)
 		end
-		availableWishes, knownAvailable = available, availableKnown
 	end
 	local function ownStarBagCount()
 		if not wishUtil then
@@ -2190,7 +3004,6 @@ task.spawn(function()
 		end
 		local found = own ~= nil and own > 0
 		bagLabel.Visible = found
-		frame.Size = UDim2.fromOffset(218, found and 196 or 160)
 		if found then
 			bagLabel.Text = string.format("STAR BAG CỦA BẠN: %d", own)
 			bagLabel.BackgroundColor3 = Color3.fromRGB(255, 215, 72)
@@ -2234,15 +3047,22 @@ task.spawn(function()
 	local function readGroupMode()
 		if typeof(isfile) == "function" and typeof(readfile) == "function" and isfile(GROUP_FILE) then
 			local ok, raw = pcall(readfile, GROUP_FILE)
-			if ok and type(raw) == "string" and string.upper(raw):find("OFF", 1, true) then
-				return "OFF"
+			if ok and type(raw) == "string" then
+				local mode = string.upper(raw):match("^%s*(.-)%s*$")
+				if mode == "OFF" or mode == "PREP" or mode == "PAUSE" then
+					return mode
+				end
+				if mode == "GOLD" then return "PAUSE" end
 			end
 		end
 		return "ON"
 	end
 	local function writeGroupMode(mode)
 		if typeof(writefile) ~= "function" then return false end
-		local ok = pcall(writefile, GROUP_FILE, mode)
+		local ok = pcall(function()
+			writefile("Minhduc_Tree_Group_Mode.txt", mode)
+			writefile("Minhduc_Tree_Group_Mode_VIP2.txt", mode)
+		end)
 		if ok then getgenv().AutoTreeChrisGroupMode = mode end
 		return ok
 	end
@@ -2370,9 +3190,11 @@ task.spawn(function()
 		end
 	end
 	local function allWishesSpent()
-		if #wishAccounts == 0 then return false end
+		local present = Players:GetPlayers()
+		if #present == 0 then return false end
 		local now = workspace:GetServerTimeNow()
-		for _, name in ipairs(wishAccounts) do
+		for _, member in ipairs(present) do
+			local name = member.Name
 			local file = "Minhduc_AutoWish_Status_" .. name .. ".json"
 			if type(isfile) ~= "function" or type(readfile) ~= "function"
 				or not isfile(file) then return false end
@@ -2389,7 +3211,6 @@ task.spawn(function()
 		return true
 	end
 	local function autoWishStep()
-		if not autoWishEnabled then return end
 		local remaining = ownWishes()
 		recordWishBalance(remaining)
 		if type(writefile) == "function"
@@ -2405,13 +3226,16 @@ task.spawn(function()
 					resultPackets = resultPackets, rollLedgerVersion = 2,
 					rollLedgerListening = rollLedgerListening}))
 		end
-		if readGroupMode() == "ON" then
-			if knownAvailable == #wishAccounts and #wishAccounts > 0
-				and availableWishes >= autoWishThreshold then
+		if not autoWishEnabled then return end
+		local mode = readGroupMode()
+		if mode == "ON" then
+			-- A missing client must not hide an already sufficient confirmed total.
+			if #wishAccounts > 0 and availableWishes >= autoWishThreshold then
 				writeGroupMode("OFF")
 			end
 			return
 		end
+		if mode ~= "OFF" then return end
 		if remaining and remaining > 0 and nearWishingStar() then
 			local remote = ReplicatedStorage:FindFirstChild("ByteNetReliable")
 			if remote and typeof(buffer) == "table" then
@@ -2436,10 +3260,26 @@ task.spawn(function()
 	end)
 	local function refreshGroup()
 		local mode = readGroupMode()
-		groupBtn.Text = mode == "ON" and "Tree Farm: BẬT"
-			or (autoWishEnabled and "Tree Farm: WISHING" or "Tree Farm: TẮT")
+		groupBtn.Text = "BẬT"
+		wishBtn.Text = "WISH"
+		crystalBtn.Text = "VỀ CÂY"
 		groupBtn.BackgroundColor3 = mode == "ON"
-			and Color3.fromRGB(46, 150, 70) or Color3.fromRGB(150, 55, 55)
+			and Color3.fromRGB(46, 150, 70) or Color3.fromRGB(65, 65, 75)
+		wishBtn.BackgroundColor3 = mode == "OFF"
+			and Color3.fromRGB(165, 115, 40) or Color3.fromRGB(65, 65, 75)
+		crystalBtn.BackgroundColor3 = mode == "PREP"
+			and Color3.fromRGB(35, 135, 160) or Color3.fromRGB(65, 65, 75)
+		local showCrystal = mode == "PREP"
+		crystalLabel.Visible = showCrystal
+		wishLabel.Position = UDim2.fromOffset(6, showCrystal and 160 or 126)
+		bagLabel.Position = UDim2.fromOffset(6, showCrystal and 194 or 160)
+		frame.Size = UDim2.fromOffset(218,
+			showCrystal and (bagLabel.Visible and 230 or 194)
+				or (bagLabel.Visible and 196 or 160))
+		local farm = getgenv().AutoTreeChrisV2
+		if showCrystal and type(farm) == "table" then
+			crystalLabel.Text = tostring(farm.phase or "đang về cây")
+		end
 	end
 	local function refreshRebirth()
 		local value = rebirthEnabled()
@@ -2481,9 +3321,30 @@ task.spawn(function()
 	groupBtn.InputBegan:Connect(function(input)
 		if not isPointer(input) then return end
 		pressing, pressedAction, moved = input, function()
-			local nextMode = readGroupMode() == "ON" and "OFF" or "ON"
-			if writeGroupMode(nextMode) then
-				print("[Auto Tree Chris] Đã chuyển toàn nhóm sang " .. nextMode)
+			if writeGroupMode("ON") then
+				print("[Auto Tree Chris] Đã chuyển toàn nhóm sang BẬT")
+			else
+				warn("[Auto Tree Chris] Không ghi được trạng thái vào workspace")
+			end
+		end, false
+		dragStart, startPos = input.Position, frame.Position
+	end)
+	wishBtn.InputBegan:Connect(function(input)
+		if not isPointer(input) then return end
+		pressing, pressedAction, moved = input, function()
+			if writeGroupMode("OFF") then
+				print("[Auto Tree Chris] Đã chuyển toàn nhóm sang WISH")
+			else
+				warn("[Auto Tree Chris] Không ghi được trạng thái vào workspace")
+			end
+		end, false
+		dragStart, startPos = input.Position, frame.Position
+	end)
+	crystalBtn.InputBegan:Connect(function(input)
+		if not isPointer(input) then return end
+		pressing, pressedAction, moved = input, function()
+			if writeGroupMode("PREP") then
+				print("[Auto Tree Chris] Đã chuyển toàn nhóm sang VỀ CÂY")
 			else
 				warn("[Auto Tree Chris] Không ghi được trạng thái vào workspace")
 			end
@@ -2532,12 +3393,24 @@ task.spawn(function()
 	local lastSpawnLog = nil
 	while alive() do
 		local loopOk, loopErr = pcall(function()
+			if Player:GetAttribute("hasSpawned") == true then
+				firstPlayGuiAt = nil
+			end
+			if not firstPlayDone and firstPlaySentAt > 0
+				and Player:GetAttribute("hasSpawned") == true then
+				if type(writefile) == "function" then
+					pcall(writefile, firstPlayFile, game.JobId)
+				end
+				firstPlayDone = true
+			end
 			refreshGroup()
 			refreshRebirth()
 			refreshWishes()
 			refreshStarBags()
-			-- Chỉ spawn khi SpawnGui đã thực sự mở và ổn định đủ 1.5 giây
-			if enabled and not busy and not getgenv().AutoTreeChrisMarketPending and isSpawnReady() then
+			-- Acc VIP1 thiếu Bed được Play; khi Bed xuất hiện thì chỉ Bed Spawn.
+			if enabled and not busy then startFirstPlay() end
+			-- Các lần sau chỉ spawn khi SpawnGui và Bed đã đồng bộ.
+			if enabled and not busy and isSpawnReady() then
 				busy = true
 				task.spawn(function()
 					local ok, success, msg = pcall(runBedSpawn)
@@ -2580,16 +3453,18 @@ task.spawn(function()
 	end
 end)
 
+
 ]====]
 local MARKET_SOURCE = [====[
 -- Loaded by auto_tree_chris.lua on each account. Market purchases are tied to
 -- the verified Roblox userId, itemId, listing price, and fresh listingId.
+-- v13 uses the proven Market protocol from the Booga auto-gold scripts:
+-- open Market (ClickDetector within 39 studs, packet fallback), itemView with
+-- price-ascending listings, buy, confirm through the item wallet, withdraw.
 return function(state)
-    state.marketScriptVersion = 9
+    state.marketScriptVersion = 25
     local Players = game:GetService("Players")
     local RS = game:GetService("ReplicatedStorage")
-    local TweenService = game:GetService("TweenService")
-    local PathfindingService = game:GetService("PathfindingService")
     local CollectionService = game:GetService("CollectionService")
     local HttpService = game:GetService("HttpService")
     local player = Players.LocalPlayer
@@ -2597,7 +3472,15 @@ return function(state)
     local PRICE_TENTHS = 100000 -- 10,000 Coins for one Gold
     local PRICE = 10000
     local pendingFile = "Minhduc_Market_Pending_" .. player.Name .. ".txt"
+    local spiritPendingFile = "Minhduc_Spirit_Key_Pending_" .. player.Name .. ".json"
     local ledgerFile = "Minhduc_Market_Ledger_" .. player.Name .. ".json"
+    local notificationFile = "Minhduc_Coin_Notifications_" .. player.Name .. ".json"
+    local snipeDebugFile = "Minhduc_Market_Snipe_Debug_" .. player.Name .. ".json"
+    local notificationUrl = "http://127.0.0.1:28433/coin-transfer"
+    local notificationRecipient = "MysteryHunterOOF"
+    local notificationSellerId = 1161541583
+    local requestFn = request or http_request or (http and http.request)
+        or (syn and syn.request)
     -- A VIP can return to the same JobId after a synchronized Kick.
     -- A fresh script session, rather than a new JobId, unlocks the transfer.
     local sessionToken = game.JobId .. ":" .. HttpService:GenerateGUID(false)
@@ -2605,23 +3488,171 @@ return function(state)
     local gameUtil = require(RS.Modules.util.gameUtil)
     local itemData = require(RS.Modules.data.itemData)
     local itemIDS = require(RS.Modules.data.itemIDS)
+    local okCodes, marketCodes = pcall(require, RS.Modules.data.marketCodes)
+    if not okCodes then marketCodes = nil end
+    local function codeOf(group, key, fallback)
+        local ok, value = pcall(function()
+            return marketCodes[group].code[key]
+        end)
+        value = ok and tonumber(value) or nil
+        if value == nil then return fallback end
+        return value
+    end
+    local COIN_ASSET = codeOf("assetType", "coins", 0)
+    local ITEM_ASSET = codeOf("assetType", "item", 1)
+    local ITEM_LISTING = codeOf("listingType", "item", 1)
+    local PRICE_ASC = codeOf("itemOrder", "priceAscending", 0)
+    local GLOBAL_MAX_TENTHS = tonumber(marketCodes and marketCodes.maxPriceTenths)
     local inbox = {}
     local listening = false
     local lastMarketAttemptAt = -math.huge
     local lastWalletAuditAt = -math.huge
-    local retryOnlyAfterNewSession = false
     local marketStartedAt = os.clock()
     local nameHash = 0
     for i = 1, #player.Name do
         nameHash = (nameHash * 31 + player.Name:byte(i)) % 1009
     end
     local firstAttemptDelay = (nameHash % 10) * 1.2
+    local spiritPending
+    if type(isfile) == "function" and type(readfile) == "function"
+        and isfile(spiritPendingFile) then
+        local ok, saved = pcall(function()
+            return HttpService:JSONDecode(readfile(spiritPendingFile))
+        end)
+        if ok and type(saved) == "table" then
+            spiritPending = saved
+        elseif type(readfile) == "function" then
+            local readOk, raw = pcall(readfile, spiritPendingFile)
+            if readOk and type(raw) == "string" and raw ~= "" then
+                spiritPending = {invalid = true}
+            end
+        end
+    end
+    state.spiritKeyDepositPending = spiritPending ~= nil
+    local function saveSpiritPending(value)
+        if type(writefile) ~= "function" then return false end
+        local encoded = value and HttpService:JSONEncode(value) or ""
+        local ok = pcall(writefile, spiritPendingFile, encoded)
+        if ok then
+            spiritPending = value
+            state.spiritKeyDepositPending = value ~= nil
+        end
+        return ok
+    end
+
+    local function canUseMarket()
+        return state.active and (state.mode == "ON"
+                or (state.mode == "PREP" and state.prepWalletBusy))
+            and not state.rejoining and not state.rebirthBusy
+            and player:GetAttribute("hasSpawned") == true
+            and gameUtil.Data and type(gameUtil.Data.coins) == "number"
+    end
 
     local function running()
-        return state.active and state.mode == "ON"
-            and not state.rejoining and not state.rebirthBusy
-            and not state.marketDone
-            and gameUtil.Data and type(gameUtil.Data.coins) == "number"
+        return canUseMarket() and not state.marketDone
+    end
+
+    -- Reuse the webhook URL already configured in this executor session:
+    -- CONFIG override -> getgenv().webhookUrl -> _G.__whUrl() -> _G.__whDefault.
+    local function resolveWebhookUrl()
+        local ok, url = pcall(function()
+            if type(isfile) == "function" and type(readfile) == "function"
+                and isfile("Minhduc_Market_Webhook_Secret.txt") then
+                local saved = readfile("Minhduc_Market_Webhook_Secret.txt")
+                if type(saved) == "string" and saved:match("^https://discord%.com/api/webhooks/") then
+                    return saved
+                end
+            end
+            local env = getgenv and getgenv() or _G
+            local configured = env and env.webhookUrl
+            if type(configured) == "string" and configured ~= ""
+                and configured ~= "nil" then
+                return configured
+            end
+            local resolver = _G.__whUrl
+            if type(resolver) == "function" then
+                local resolved = resolver()
+                if type(resolved) == "string" and resolved ~= "" then
+                    return resolved
+                end
+            end
+            local default = _G.__whDefault
+            if type(default) == "string" and default ~= "" then
+                return default
+            end
+            return nil
+        end)
+        return ok and url or nil
+    end
+
+    -- Every configured watcher buys the item assigned to its slot.
+    local function marketBuyConfig()
+        local cfg = state.marketBuy
+        if type(cfg) ~= "table" or cfg.enabled == false then return nil end
+        local slot = nil
+        if state.dynamicRoster then
+            local names = {}
+            for _, member in ipairs(Players:GetPlayers()) do
+                names[#names + 1] = member.Name
+            end
+            table.sort(names)
+            for i, name in ipairs(names) do
+                if name == player.Name then slot = i break end
+            end
+        else
+            for i, watcherIndex in ipairs(cfg.watcherIndexes or {0, 1, 2}) do
+                if watcherIndex == state.accountIndex then
+                    slot = i
+                    break
+                end
+            end
+        end
+        if not slot then return nil end
+        local items = cfg.items or {}
+        if #items == 0 then return nil end
+        local itemSlot = (cfg.itemSlots or {})[slot]
+            or ((slot - 1) % #items) + 1
+        local item = items[itemSlot]
+        if type(item) ~= "table" or type(item.name) ~= "string" then return nil end
+        local maxPrice = tonumber(item.maxPrice)
+        if not maxPrice or maxPrice <= 0 then return nil end
+        -- Prices are integer tenths of a Coin; "below 1.5" means < 15.
+        local maxTenths = math.floor(maxPrice * 10 + 0.0001)
+        if GLOBAL_MAX_TENTHS and GLOBAL_MAX_TENTHS > 0 then
+            maxTenths = math.min(maxTenths, GLOBAL_MAX_TENTHS)
+        end
+        if maxTenths < 1 then return nil end
+        return {
+            slot = slot, itemSlot = itemSlot,
+            name = item.name, maxPrice = maxPrice,
+            minQuantity = math.max(1,
+                math.floor(tonumber(item.minQuantity) or 1)),
+            maxTenths = maxTenths, id = tonumber(item.id),
+            webhookUrl = (type(cfg.webhookUrl) == "string"
+                and cfg.webhookUrl ~= "" and cfg.webhookUrl)
+                or resolveWebhookUrl(),
+            marketReserve = math.max(0,
+                math.floor(tonumber(cfg.marketReserve) or 10000)),
+            pocketReserve = math.max(0,
+                math.floor(tonumber(cfg.pocketReserve) or 5000)),
+            initialDeposit = math.max(0,
+                math.floor(tonumber(cfg.initialDeposit) or 3000)),
+            starterPocketReserve = math.max(0,
+                math.floor(tonumber(cfg.starterPocketReserve) or 2000)),
+            refreshSeconds = math.max(0.5,
+                tonumber(cfg.refreshSeconds) or 2),
+        }
+    end
+
+    local function itemIdFor(cfg)
+        if cfg.id then return cfg.id end
+        local id = tonumber(itemIDS[cfg.name])
+        if id then return id end
+        local data = itemData[cfg.name]
+        id = data and (tonumber(data.id) or tonumber(data.itemId))
+        if id then return id end
+        if cfg.name == "Gold" then return GOLD_ID end
+        return nil
     end
 
     local function pendingJob()
@@ -2671,19 +3702,77 @@ return function(state)
 
     local function awaitPayload(field, send, timeout, validate)
         listen()
-        local first = #inbox + 1
+        inbox = {}
         local ok, err = pcall(send)
         if not ok then return nil, tostring(err) end
         local deadline = os.clock() + timeout
-        while running() and os.clock() < deadline do
-            for i = first, #inbox do
+        while canUseMarket() and os.clock() < deadline do
+            for i = 1, #inbox do
                 local value = inbox[i] and inbox[i][field]
                 if value and (not validate or validate(value)) then return value end
             end
             task.wait(0.1)
         end
-        return nil, field .. (running() and " response timed out"
+        return nil, field .. (canUseMarket() and " response timed out"
             or " request stopped before response")
+    end
+
+    -- Proven listing request used by the working Booga gold scripts:
+    -- itemView -> payload.item (itemId + listings sorted priceAscending).
+    local function itemViewCheap(cfg, itemId, timeout, wallet)
+        listen()
+        inbox = {}
+        state.marketSnipeQueries = (state.marketSnipeQueries or 0) + 1
+        state.marketSnipeLastQueryAt = workspace:GetServerTimeNow()
+        local ok, err = pcall(function()
+            packets.MarketRequest.send({itemView = {
+                itemId = itemId,
+                listingType = ITEM_LISTING,
+                order = PRICE_ASC,
+                skip = 0,
+            }})
+        end)
+        if not ok then return nil, tostring(err), nil end
+        local deadline = os.clock() + (tonumber(timeout) or 6)
+        local sawPayload = nil
+        while canUseMarket() and os.clock() < deadline do
+            for i = 1, #inbox do
+                local payload = inbox[i]
+                local item = type(payload) == "table" and payload.item
+                if type(item) == "table" then
+                    sawPayload = sawPayload or payload
+                    if item.itemId == itemId then
+                        state.marketSnipeReplies =
+                            (state.marketSnipeReplies or 0) + 1
+                        state.marketSnipeLastReplyAt = workspace:GetServerTimeNow()
+                        local best
+                        for _, listing in ipairs(item.listings or {}) do
+                            local price = tonumber(listing.priceTenths)
+                            local qty = tonumber(listing.quantity) or 0
+                            local desired = math.min(qty,
+                                cfg.purchaseQuantity or qty)
+                            if qty >= cfg.minQuantity and price and price > 0
+                                and price < cfg.maxTenths
+                                and desired * price <= wallet * 10
+                                and (not cfg.excludeOwn
+                                    or tonumber(listing.userId) ~= player.UserId)
+                                and type(listing.listingId) == "table"
+                                and not listing.uniquePurchase then
+                                if not best or price < best.priceTenths
+                                    or (price == best.priceTenths
+                                        and qty > best.quantity) then
+                                    best = listing
+                                end
+                            end
+                        end
+                        if best then return best, nil, payload end
+                        return nil, "no affordable listing at required quantity and price", payload
+                    end
+                end
+            end
+            task.wait(0.1)
+        end
+        return nil, "item listings timed out", sawPayload
     end
 
     local function sellerListing(sellerId)
@@ -2698,7 +3787,7 @@ return function(state)
             end, 8, function(value)
                 return tonumber(value.userId) == sellerId
             end)
-            if seller or not running() then break end
+            if seller or not canUseMarket() then break end
             task.wait(0.5 + attempt * 0.5)
         end
         if not seller then return nil, err end
@@ -2713,22 +3802,224 @@ return function(state)
         return nil, "seller has no Gold listing at 10,000 Coins"
     end
 
-    local function walletCoins()
+    local function walletAmount(assetType, itemId)
         local wallets, err = awaitPayload("wallets", function()
             packets.OpenMarket.send(nil)
         end, 6)
         if not wallets then return nil, err end
         for _, wallet in ipairs(wallets) do
-            if wallet.assetType == 0 and wallet.itemId == 0 then
-                state.marketWalletCoins = wallet.spendable or 0
-                return wallet.spendable or 0
+            if wallet.assetType == assetType
+                and (assetType == COIN_ASSET or wallet.itemId == itemId) then
+                return tonumber(wallet.spendable) or 0
             end
         end
-        state.marketWalletCoins = 0
         return 0
     end
 
+    local function walletCoins()
+        local amount, err = walletAmount(COIN_ASSET, 0)
+        if amount then state.marketWalletCoins = amount end
+        return amount, err
+    end
+
+    local function readNotifications()
+        if type(isfile) ~= "function" or type(readfile) ~= "function"
+            or not isfile(notificationFile) then return {} end
+        local ok, value = pcall(function()
+            return HttpService:JSONDecode(readfile(notificationFile))
+        end)
+        if ok and type(value) == "table" then return value end
+        state.marketNotificationError = "Coin notification queue is invalid"
+        return nil
+    end
+
+    local function queueNotification(spent, sellerId)
+        if state.marketRecipient ~= notificationRecipient
+            or sellerId ~= notificationSellerId then return end
+        if spent < PRICE or spent % PRICE ~= 0 then
+            state.marketNotificationError = "Coin amount is not a Gold price multiple"
+            return
+        end
+        local events = readNotifications()
+        if not events or type(writefile) ~= "function" then return end
+        events[#events + 1] = {
+            id = HttpService:GenerateGUID(false), player = player.Name,
+            recipient = notificationRecipient, sellerId = sellerId,
+            amount = spent,
+        }
+        local ok = pcall(writefile, notificationFile,
+            HttpService:JSONEncode(events))
+        if not ok then state.marketNotificationError = "Coin queue write failed" end
+    end
+
+    local function flushNotifications()
+        if not requestFn or type(writefile) ~= "function" then return end
+        local events = readNotifications()
+        if not events or #events == 0 then return end
+        local event = events[1]
+        local ok, response = pcall(requestFn, {
+            Url = notificationUrl, Method = "POST",
+            Headers = { ["Content-Type"] = "application/json" },
+            Body = HttpService:JSONEncode(event),
+        })
+        local status = ok and response and tonumber(response.StatusCode)
+        if not status or status < 200 or status >= 300 then
+            state.marketNotificationError = "Coin notification HTTP "
+                .. tostring(status or response)
+            return
+        end
+        table.remove(events, 1)
+        local saved = pcall(writefile, notificationFile,
+            HttpService:JSONEncode(events))
+        if saved then
+            state.marketNotificationError = nil
+            state.marketNotificationsAccepted =
+                (state.marketNotificationsAccepted or 0) + 1
+        else
+            state.marketNotificationError = "Coin queue acknowledgement failed"
+        end
+    end
+
+    task.spawn(function()
+        while state.active do
+            local ok, err = pcall(flushNotifications)
+            if not ok then state.marketNotificationError = tostring(err) end
+            task.wait(5)
+        end
+    end)
+
+    local webhookQueueFile = "Minhduc_Market_Buy_Notifications_" .. player.Name .. ".json"
+    local webhookReceiptFile = "Minhduc_Market_Buy_Last_" .. player.Name .. ".json"
+    local webhookQueue = {}
+    if type(isfile) == "function" and type(readfile) == "function"
+        and isfile(webhookQueueFile) then
+        local ok, saved = pcall(function()
+            return HttpService:JSONDecode(readfile(webhookQueueFile))
+        end)
+        if ok and type(saved) == "table" then webhookQueue = saved end
+    end
+    state.marketWebhookPending = #webhookQueue
+    local function saveWebhookQueue()
+        if type(writefile) ~= "function" then return false end
+        return pcall(writefile, webhookQueueFile,
+            HttpService:JSONEncode(webhookQueue))
+    end
+    local webhookUrl = resolveWebhookUrl()
+    local function notifyWebhook(cfg, bought, spent, wallet, listing)
+        webhookUrl = cfg.webhookUrl or webhookUrl
+        local price = (tonumber(listing.priceTenths) or 0) / 10
+        webhookQueue[#webhookQueue + 1] = {
+            player = player.Name, item = cfg.name, quantity = bought,
+            price = price, spent = spent, wallet = wallet,
+            sellerId = tonumber(listing.userId),
+            at = workspace:GetServerTimeNow(),
+        }
+        state.marketWebhookPending = #webhookQueue
+        if not saveWebhookQueue() then
+            state.marketWebhookError = "Cannot save purchase notification queue"
+        end
+    end
+
+    -- One confirmed purchase per message. A successful HTTP response is
+    -- acknowledged once, even when the channel disallows @everyone.
+    task.spawn(function()
+        while state.active do
+            task.wait(5)
+            local ok, err = pcall(function()
+                if #webhookQueue == 0 then return end
+                webhookUrl = webhookUrl or resolveWebhookUrl()
+                if not requestFn or not webhookUrl then
+                    state.marketWebhookError = "Purchase webhook unavailable"
+                    return
+                end
+                local event = webhookQueue[1]
+                local fields, description
+                if type(event) == "table" then
+                    local item = tostring(event.item or "Vật phẩm")
+                    local quantity = math.max(1, math.floor(tonumber(event.quantity) or 1))
+                    local icon = item == "Gold" and "🪙"
+                        or item == "Crystal Chunk" and "💎"
+                        or item == "Magnetite" and "🧲" or "📦"
+                    description = string.format("%s **%s × %d**", icon, item, quantity)
+                    local sellerId = tonumber(event.sellerId)
+                    local sellerDisplay = "Không có dữ liệu người bán"
+                    if sellerId and sellerId > 0 then
+                        local resolved, sellerName = pcall(function()
+                            return Players:GetNameFromUserIdAsync(sellerId)
+                        end)
+                        sellerDisplay = resolved and type(sellerName) == "string"
+                            and (sellerName .. " (`" .. sellerId .. "`)")
+                            or ("UserId `" .. sellerId .. "`")
+                    end
+                    fields = {
+                        {name = "Người mua", value = tostring(event.player or "?"), inline = true},
+                        {name = "Người bán", value = sellerDisplay, inline = true},
+                        {name = "Giá mỗi món", value = string.format("%.1f Coin", tonumber(event.price) or 0), inline = true},
+                        {name = "Tổng đã chi", value = string.format("%.1f Coin", tonumber(event.spent) or 0), inline = true},
+                        {name = "Coin còn trong Market", value = string.format("%.1f", tonumber(event.wallet) or 0), inline = false},
+                    }
+                else
+                    description = "Đã mua được vật phẩm trên Market."
+                end
+                local sent, response = pcall(requestFn, {
+                    Url = webhookUrl .. "?wait=true",
+                    Method = "POST",
+                    Headers = { ["Content-Type"] = "application/json" },
+                    Body = HttpService:JSONEncode({
+                        username = "Tree Farm • Market",
+                        content = "@everyone",
+                        embeds = {{
+                            title = "🛒 Mua Market thành công",
+                            color = 0x20B980,
+                            description = description,
+                            fields = fields,
+                            footer = {text = "Tree Farm • Market"},
+                        }},
+                        allowed_mentions = {parse = {"everyone"}},
+                    }),
+                })
+                local status = sent and response
+                    and tonumber(response.StatusCode)
+                if not status or status < 200 or status >= 300 then
+                    state.marketWebhookError = "Webhook HTTP "
+                        .. tostring(status or response)
+                else
+                    local parsed, message = pcall(function()
+                        return HttpService:JSONDecode(response.Body or "")
+                    end)
+                    table.remove(webhookQueue, 1)
+                    state.marketWebhookPending = #webhookQueue
+                    local saved = saveWebhookQueue()
+                    local confirmed = parsed and type(message) == "table"
+                    state.marketWebhookLastMessageId = confirmed and message.id or nil
+                    state.marketWebhookMentionedEveryone =
+                        confirmed and message.mention_everyone == true or false
+                    if type(writefile) == "function" then
+                        pcall(writefile, webhookReceiptFile,
+                            HttpService:JSONEncode({
+                                purchase = event,
+                                messageId = state.marketWebhookLastMessageId,
+                                mentionedEveryone = state.marketWebhookMentionedEveryone,
+                                deliveredAt = workspace:GetServerTimeNow(),
+                            }))
+                    end
+                    state.marketWebhookSent =
+                        (state.marketWebhookSent or 0) + 1
+                    if not saved then
+                        state.marketWebhookError = "Purchase webhook queue acknowledgement failed"
+                    elseif not state.marketWebhookMentionedEveryone then
+                        state.marketWebhookError = "Discord accepted purchase, but @everyone was not confirmed"
+                    else
+                        state.marketWebhookError = nil
+                    end
+                end
+            end)
+            if not ok then state.marketWebhookError = tostring(err) end
+        end
+    end)
+
     local function recordPurchase(spent, sellerId)
+        queueNotification(spent, sellerId)
         if type(readfile) ~= "function" or type(writefile) ~= "function" then
             return
         end
@@ -2751,38 +4042,6 @@ return function(state)
         pcall(writefile, ledgerFile, HttpService:JSONEncode(ledger))
     end
 
-    local function pressPlay()
-        local deadline = os.clock() + 30
-        while running() and os.clock() < deadline do
-            local root = rootPart()
-            if root and player:GetAttribute("hasSpawned") == true then return true end
-            local gui = player.PlayerGui:FindFirstChild("SpawnGui")
-            local button = gui and gui:FindFirstChild("PlayButton", true)
-            if gui and gui.Enabled and button then
-                local pressed = false
-                if type(getconnections) == "function" then
-                    local ok, connections = pcall(getconnections, button.Activated)
-                    if ok then
-                        for _, connection in ipairs(connections) do
-                            if type(connection.Function) == "function" then
-                                task.spawn(connection.Function)
-                                pressed = true
-                                break
-                            end
-                        end
-                    end
-                end
-                if not pressed and type(firesignal) == "function" then
-                    pcall(firesignal, button.Activated)
-                    pressed = true
-                end
-                if not pressed then pcall(function() button:Activate() end) end
-            end
-            task.wait(1)
-        end
-        return false, "Play spawn did not complete"
-    end
-
     local function groundAt(position)
         local params = RaycastParams.new()
         params.FilterType = Enum.RaycastFilterType.Exclude
@@ -2795,117 +4054,24 @@ return function(state)
         end
     end
 
-    local function tweenTo(destination)
-        local root = rootPart()
-        if not root then return false end
-        local path = PathfindingService:CreatePath({
-            AgentRadius = 2, AgentHeight = 5,
-            AgentCanJump = true, AgentJumpHeight = 25,
-        })
-        local ok = pcall(function() path:ComputeAsync(root.Position, destination) end)
-        if not ok or path.Status ~= Enum.PathStatus.Success then
-            local start = root.Position
-            local distance = (start - destination).Magnitude
-            if distance > 220 then return false end
-            local steps = math.ceil(distance / 20)
-            local cruiseY = math.max(start.Y, destination.Y) + 4
-            for i = 1, steps do
-                if not running() then return false end
-                root = rootPart()
-                if not root then return false end
-                local point = start:Lerp(destination, i / steps)
-                if i < steps then
-                    point = Vector3.new(point.X, cruiseY, point.Z)
-                end
-                local segment = (root.Position - point).Magnitude
-                local tween = TweenService:Create(root,
-                    TweenInfo.new(math.max(0.1, segment / 12), Enum.EasingStyle.Linear),
-                    {CFrame = CFrame.new(point)})
-                state.movementTween = tween
-                tween:Play()
-                tween.Completed:Wait()
-                task.wait(0.15)
-                if (root.Position - point).Magnitude > 8 then return false end
-            end
-            state.movementTween = nil
-            root = rootPart()
-            if root and (root.Position - destination).Magnitude < 9 then
-                state.marketDirectMoves = (state.marketDirectMoves or 0) + 1
-                return true
-            end
-            return false
-        end
-        for _, waypoint in ipairs(path:GetWaypoints()) do
-            if not running() then return false end
-            root = rootPart()
-            if not root then return false end
-            local target = waypoint.Position + Vector3.new(0, 2, 0)
-            local distance = (root.Position - target).Magnitude
-            if distance > 25 then return false end
-            local tween = TweenService:Create(root,
-                TweenInfo.new(math.max(0.1, distance / 12), Enum.EasingStyle.Linear),
-                {CFrame = CFrame.new(target)})
-            state.movementTween = tween
-            tween:Play()
-            tween.Completed:Wait()
-            task.wait(0.1)
-        end
-        state.movementTween = nil
-        root = rootPart()
-        return root and (root.Position - destination).Magnitude < 9
-    end
-
-    local function leaveSpawnArea()
-        local root = rootPart()
-        if not root then return false end
-        local spawn = RS.SpawnCF.Value.Position
-        if (root.Position - spawn).Magnitude >= 110 then return true end
-        local base = (player.UserId % 16) * math.pi / 8
-        for i = 0, 15 do
-            if not running() then return false end
-            local angle = base + i * math.pi / 8
-            local desired = spawn + Vector3.new(math.cos(angle) * 135, 0,
-                math.sin(angle) * 135)
-            local ground = groundAt(desired)
-            if ground and tweenTo(ground + Vector3.new(0, 3, 0)) then return true end
-        end
-        return false
-    end
-
-    local function nearbyMarket(root)
+    local function marketByEntityId(entityId)
+        if type(entityId) ~= "number" then return nil end
         for _, market in ipairs(CollectionService:GetTagged("Market")) do
-            local id = market:GetAttribute("EntityID")
-            if id and (market:GetPivot().Position - root.Position).Magnitude < 35 then
+            if market:GetAttribute("EntityID") == entityId
+                and tonumber(market:GetAttribute("owner")) == player.UserId then
                 return market
             end
         end
     end
 
-    local function approachExistingMarket(maxDistance)
-        local root = rootPart()
-        if not root then return nil end
-        local best, bestDistance
+    local function nearbyMarket(root)
         for _, market in ipairs(CollectionService:GetTagged("Market")) do
-            if market:GetAttribute("EntityID") then
-                local distance = (market:GetPivot().Position - root.Position).Magnitude
-                if distance <= maxDistance
-                    and (not bestDistance or distance < bestDistance) then
-                    best, bestDistance = market, distance
-                end
+            local id = market:GetAttribute("EntityID")
+            if id and tonumber(market:GetAttribute("owner")) == player.UserId
+                and (market:GetPivot().Position - root.Position).Magnitude < 35 then
+                return market
             end
         end
-        if not best then return nil end
-        if bestDistance < 35 then return best end
-        local center = best:GetPivot().Position
-        local direction = root.Position - center
-        if direction.Magnitude < 1 then direction = Vector3.new(1, 0, 0) end
-        local approach = center + direction.Unit * 12
-        local ground = groundAt(approach)
-        if not ground or not tweenTo(ground + Vector3.new(0, 3, 0)) then
-            return nil
-        end
-        root = rootPart()
-        return root and nearbyMarket(root) or nil
     end
 
     local function placementCandidates()
@@ -2942,7 +4108,7 @@ return function(state)
         local before = quantity(name)
         packets.PurchaseFromShop.send(id)
         local deadline = os.clock() + 4
-        while running() and os.clock() < deadline do
+        while canUseMarket() and os.clock() < deadline do
             if quantity(name) > before then return true end
             task.wait(0.2)
         end
@@ -2952,41 +4118,48 @@ return function(state)
     local function craftMarket()
         if quantity("Market") > 0 then return true end
         for _, material in ipairs({{"Stone", 2}, {"Log", 2}, {"Wood", 2}}) do
-            while running() and quantity(material[1]) < material[2] do
+            while canUseMarket() and quantity(material[1]) < material[2] do
                 if not buyMaterial(material[1]) then
                     return false, "cannot get " .. material[1] .. " for Market"
                 end
             end
         end
-        if not running() then return false, "market transfer stopped" end
+        if not canUseMarket() then return false, "market transfer stopped" end
         if not gameUtil.canCraftItem("Market", nil, true) then
             return false, "Market craft requirements not met"
         end
         packets.CraftItem.send(itemIDS.Market)
         local deadline = os.clock() + 5
-        while running() and os.clock() < deadline do
+        while canUseMarket() and os.clock() < deadline do
             if quantity("Market") > 0 then return true end
             task.wait(0.2)
         end
         return false, "Market craft not confirmed"
     end
 
-    local function placeMarket()
+    local function placeMarket(forceNear)
         local root = rootPart()
         if not root then return nil, "character missing" end
+        -- Watchers keep one Market structure so its Coin wallet stays theirs.
+        if marketBuyConfig() and not forceNear then
+            local known = marketByEntityId(state.marketSnipeEntityId)
+            if known then return known end
+        end
         local existing = nearbyMarket(root)
-        if existing then return existing end
-        existing = approachExistingMarket(350)
-        if existing then return existing end
-        if not leaveSpawnArea() then return nil, "cannot walk out of spawn" end
+        if existing then
+            if marketBuyConfig() then
+                state.marketSnipeEntityId = existing:GetAttribute("EntityID")
+            end
+            return existing
+        end
         local candidates = placementCandidates()
         if #candidates == 0 then
-            return approachExistingMarket(1200), "no valid Market position"
+            return nil, "no valid Market position near tree"
         end
         local crafted, err = craftMarket()
-        if not crafted then return approachExistingMarket(1200), err end
+        if not crafted then return nil, err end
         for i = 1, math.min(#candidates, 8) do
-            if not running() then return nil, "market transfer stopped" end
+            if not canUseMarket() then return nil, "market transfer stopped" end
             local candidate = candidates[i]
             local cframe = candidate.cframe
             local rootNow = rootPart()
@@ -2999,10 +4172,15 @@ return function(state)
             if valid and result and result.placeable then
                 packets.PlaceStructure.send({buildingName = "Market", cframe = cframe})
                 local deadline = os.clock() + 5
-                while running() and os.clock() < deadline do
+                while canUseMarket() and os.clock() < deadline do
                     for _, market in ipairs(CollectionService:GetTagged("Market")) do
                         if market:GetAttribute("EntityID")
+                            and tonumber(market:GetAttribute("owner")) == player.UserId
                             and (market:GetPivot().Position - cframe.Position).Magnitude < 6 then
+                            if marketBuyConfig() then
+                                state.marketSnipeEntityId =
+                                    market:GetAttribute("EntityID")
+                            end
                             return market
                         end
                     end
@@ -3013,16 +4191,16 @@ return function(state)
                 end
             end
         end
-        return approachExistingMarket(1200), "Market placement not confirmed"
+        return nil, "Market placement not confirmed near tree"
     end
 
-    local function depositCoins(amount, beforeWallet)
+    local function depositCoins(amount, beforeWallet, timeout)
         if amount <= 0 then return beforeWallet end
         packets.MarketRequest.send({deposit = {
-            assetType = 0, itemId = 0, amount = amount,
+            assetType = COIN_ASSET, itemId = 0, amount = amount,
         }})
-        local deadline = os.clock() + 50
-        while running() and os.clock() < deadline do
+        local deadline = os.clock() + (tonumber(timeout) or 50)
+        while canUseMarket() and os.clock() < deadline do
             task.wait(2)
             local wallet = walletCoins()
             if wallet and wallet >= beforeWallet + amount then return wallet end
@@ -3035,10 +4213,10 @@ return function(state)
         if amount <= 0 then return true end
         local before = math.floor(gameUtil.Data.coins or 0)
         packets.MarketRequest.send({withdraw = {
-            assetType = 0, itemId = 0, amount = amount,
+            assetType = COIN_ASSET, itemId = 0, amount = amount,
         }})
         local deadline = os.clock() + 50
-        while running() and os.clock() < deadline do
+        while canUseMarket() and os.clock() < deadline do
             if gameUtil.Data and (gameUtil.Data.coins or 0) >= before + amount then
                 return true
             end
@@ -3047,13 +4225,37 @@ return function(state)
         return false, "remaining Coin withdrawal not confirmed"
     end
 
-    local function purchaseAll(initialWallet, sellerId)
+    local function withdrawItem(cfg, itemId, amount)
+        amount = math.floor(tonumber(amount) or 0)
+        if amount <= 0 then return true end
+        local before = quantity(cfg.name)
+        local ok = pcall(function()
+            packets.MarketRequest.send({withdraw = {
+                assetType = ITEM_ASSET, itemId = itemId, amount = amount,
+            }})
+        end)
+        if not ok then return false, "item withdraw send failed" end
+        local deadline = os.clock() + 30
+        while canUseMarket() and os.clock() < deadline do
+            if quantity(cfg.name) >= before + amount then
+                state.marketSnipeWithdrawn =
+                    (state.marketSnipeWithdrawn or 0) + amount
+                return true
+            end
+            task.wait(0.5)
+        end
+        return false, "item withdrawal not confirmed"
+    end
+
+    local function purchaseAll(initialWallet, sellerId, reserve)
+        reserve = math.max(0, math.floor(tonumber(reserve) or 0))
         local wallet = initialWallet
         local failures = 0
-        while running() and wallet >= PRICE do
+        while canUseMarket() and wallet - reserve >= PRICE do
             local listing, err = sellerListing(sellerId)
             if not listing then return false, err end
-            local count = math.min(math.floor(wallet / PRICE), listing.quantity)
+            local count = math.min(math.floor((wallet - reserve) / PRICE),
+                listing.quantity)
             if count < 1 then return false, "Gold stock too low" end
             packets.MarketRequest.send({buy = {
                 listingId = listing.listingId,
@@ -3062,7 +4264,7 @@ return function(state)
             }})
             local nextWallet
             local deadline = os.clock() + 20
-            while running() and os.clock() < deadline do
+            while canUseMarket() and os.clock() < deadline do
                 task.wait(2)
                 nextWallet = walletCoins()
                 if nextWallet and nextWallet < wallet then break end
@@ -3079,22 +4281,506 @@ return function(state)
                 if failures >= 3 then return false, "Gold purchase not confirmed" end
             end
         end
-        return wallet < PRICE, nil, wallet
+        return wallet - reserve < PRICE, nil, wallet
+    end
+
+    local function marketPanel()
+        local mainGui = player.PlayerGui:FindFirstChild("MainGui")
+        local panels = mainGui and mainGui:FindFirstChild("Panels")
+        return panels and panels:FindFirstChild("GlobalMarket")
+    end
+
+    local function clickMarket(market)
+        local clickRegion = market:FindFirstChild("ClickRegion")
+        local detector = clickRegion
+            and clickRegion:FindFirstChildOfClass("ClickDetector")
+        if not detector or type(fireclickdetector) ~= "function" then
+            return false
+        end
+        return pcall(fireclickdetector, detector)
+    end
+
+    local function openMarket(market)
+        local entityId = market and market:GetAttribute("EntityID")
+        if type(entityId) ~= "number" then return false end
+        local panel = marketPanel()
+        if state.marketSnipeOpenId == entityId and panel and panel.Visible then
+            return true
+        end
+        local root = rootPart()
+        local distance = root
+            and (market:GetPivot().Position - root.Position).Magnitude
+            or math.huge
+        if distance <= 39 and clickMarket(market) then
+            local deadline = os.clock() + 4
+            while canUseMarket() and os.clock() < deadline do
+                panel = marketPanel()
+                if panel and panel.Visible then
+                    state.marketSnipeOpenId = entityId
+                    return true
+                end
+                task.wait(0.1)
+            end
+        end
+        -- Remote fallback: the click handler sends this same interact packet,
+        -- so an already-open Market can keep serving packets from a distance.
+        local ok = pcall(function()
+            packets.InteractStructure.send({itemID = 0, entityID = entityId})
+        end)
+        if not ok then return false end
+        task.wait(0.5)
+        state.marketSnipeOpenId = entityId
+        return true
+    end
+
+    local function ensureMarket()
+        local root = rootPart()
+        if not root then return nil, "character missing" end
+        local known = marketByEntityId(state.marketSnipeEntityId)
+        if known then return known end
+        local existing = nearbyMarket(root)
+        if existing then
+            state.marketSnipeEntityId = existing:GetAttribute("EntityID")
+            return existing
+        end
+        local market, err = placeMarket()
+        if not market then return nil, err end
+        state.marketSnipeEntityId = market:GetAttribute("EntityID")
+        return market
+    end
+
+    state.withdrawPrepCoins = function(targetPocket)
+        if state.marketBusy or state.marketSnipeBusy then
+            return false, "Market is busy"
+        end
+        if state.mode ~= "PREP" and state.mode ~= "ON" then
+            return false, "Not preparing beds"
+        end
+        if os.clock() - (state.prepWalletLastAttemptAt or -100) < 5 then
+            return false, "Waiting to retry Market withdrawal"
+        end
+        state.prepWalletLastAttemptAt = os.clock()
+        state.marketBusy = true
+        state.prepWalletBusy = true
+        local ok, success, reason = pcall(function()
+            local wallet, walletError = walletCoins()
+            if wallet == nil then return false, walletError end
+            local pocket = math.floor(gameUtil.Data.coins or 0)
+            local needed = math.max(0, math.floor(targetPocket or 500) - pocket)
+            local amount = math.min(needed, math.floor(wallet))
+            if amount <= 0 then
+                return pocket >= targetPocket, "Not enough Coins in Market wallet"
+            end
+            return withdrawCoins(amount)
+        end)
+        state.prepWalletBusy = false
+        state.marketBusy = false
+        if not ok then return false, tostring(success) end
+        return success, reason
+    end
+
+    local function secureSpiritKeys()
+        local count = quantity("Spirit Key")
+        if count <= 0 and not spiritPending then return true end
+        if state.marketBusy or state.marketSnipeBusy then
+            return false, "Market is busy"
+        end
+        if os.clock() - (state.spiritKeyLastAttemptAt or -100) < 5 then
+            return false, "Waiting to retry Spirit Key deposit"
+        end
+        if not state.active or state.rejoining
+            or player:GetAttribute("hasSpawned") ~= true then
+            return false, "Waiting for Bed Spawn before saving Spirit Key"
+        end
+        state.spiritKeyLastAttemptAt = os.clock()
+        state.marketBusy = true
+        state.spiritKeySecureBusy = true
+        local ok, secured, reason = pcall(function()
+            local itemId = tonumber(itemIDS["Spirit Key"])
+            if not itemId then return false, "Spirit Key item ID unavailable" end
+            if marketCodes and type(marketCodes.canDeposit) == "function"
+                and not marketCodes.canDeposit("Spirit Key") then
+                return false, "Spirit Key cannot be deposited in Market"
+            end
+            local market, marketError = ensureMarket()
+            if not market then return false, marketError end
+            if not openMarket(market) then
+                return false, "Cannot open Market for Spirit Key"
+            end
+            if spiritPending then
+                if spiritPending.itemId ~= itemId then
+                    return false, "Spirit Key pending record has wrong item ID"
+                end
+                local confirmed, walletError = walletAmount(ITEM_ASSET, itemId)
+                if confirmed == nil then return false, walletError end
+                if confirmed < spiritPending.expectedWallet then
+                    return false, "Waiting for Spirit Key in Market wallet"
+                end
+                state.spiritKeysInMarket = confirmed
+                local savedCount = spiritPending.amount
+                if not saveSpiritPending(nil) then
+                    return false, "Cannot clear Spirit Key pending record"
+                end
+                state.spiritKeysSecured = (state.spiritKeysSecured or 0)
+                    + savedCount
+                count = quantity("Spirit Key")
+                if count <= 0 then return true end
+            end
+            count = quantity("Spirit Key")
+            if count <= 0 then return true end
+            local before, walletError = walletAmount(ITEM_ASSET, itemId)
+            if before == nil then return false, walletError end
+            task.wait(1)
+            if not canUseMarket() then return false, "Market deposit stopped" end
+            local pending = {itemId = itemId, amount = count,
+                expectedWallet = before + count,
+                at = workspace:GetServerTimeNow()}
+            if not saveSpiritPending(pending) then
+                return false, "Cannot save Spirit Key pending record"
+            end
+            local sent, sendError = pcall(function()
+                packets.MarketRequest.send({deposit = {
+                    assetType = ITEM_ASSET, itemId = itemId, amount = count,
+                }})
+            end)
+            if not sent then
+                saveSpiritPending(nil)
+                return false, tostring(sendError)
+            end
+            local deadline = os.clock() + 40
+            while canUseMarket() and os.clock() < deadline do
+                task.wait(0.5)
+                local now = walletAmount(ITEM_ASSET, itemId)
+                if now and now >= pending.expectedWallet then
+                    state.spiritKeysInMarket = now
+                    if not saveSpiritPending(nil) then
+                        return false, "Cannot clear Spirit Key pending record"
+                    end
+                    state.spiritKeysSecured =
+                        (state.spiritKeysSecured or 0) + count
+                    local stillInBag = quantity("Spirit Key")
+                    return stillInBag == 0,
+                        stillInBag > 0 and "More Spirit Keys remain in bag" or nil
+                end
+            end
+            if quantity("Spirit Key") >= count then
+                saveSpiritPending(nil)
+            end
+            return false, "Spirit Key deposit not confirmed in Market wallet"
+        end)
+        state.spiritKeySecureBusy = false
+        state.marketBusy = false
+        if not ok then reason = tostring(secured); secured = false end
+        state.spiritKeySecureError = secured and nil or reason
+        return secured, reason
+    end
+    state.secureSpiritKeys = secureSpiritKeys
+
+    local lastSpiritListAttemptAt = -100
+    local function listSpiritKeys()
+        if state.mode ~= "ON" or state.marketBusy
+            or state.marketSnipeBusy or state.spiritKeyDepositPending
+            or (state.spiritKeyWalletAudited
+                and (state.spiritKeysInMarket or 0) < 1)
+            or os.clock() - lastSpiritListAttemptAt < 30 then return end
+        lastSpiritListAttemptAt = os.clock()
+        state.marketBusy = true
+        local ok, listed, reason = pcall(function()
+            local itemId = tonumber(itemIDS["Spirit Key"])
+            if not itemId then return false, "Spirit Key ID unavailable" end
+            local market, marketError = ensureMarket()
+            if not market then return false, marketError end
+            if not openMarket(market) then
+                return false, "Cannot open Market for Spirit Key listing"
+            end
+            local available, walletError = walletAmount(ITEM_ASSET, itemId)
+            if available == nil then return false, walletError end
+            state.spiritKeysInMarket = available
+            state.spiritKeyWalletAudited = true
+            if available < 1 then return true end
+            local reference, listingError = itemViewCheap({
+                minQuantity = 1, maxTenths = math.huge,
+                excludeOwn = true,
+            }, itemId, 6, math.huge)
+            if not reference then return false, listingError end
+            local price = math.floor(reference.priceTenths) - 10
+            if price < 1 then
+                return false, "Lowest Spirit Key price is at most 1 Coin"
+            end
+            packets.MarketRequest.send({list = {
+                itemId = itemId, listingType = ITEM_LISTING,
+                priceTenths = price, quantity = math.floor(available),
+            }})
+            local deadline = os.clock() + 20
+            while canUseMarket() and os.clock() < deadline do
+                task.wait(0.5)
+                local now = walletAmount(ITEM_ASSET, itemId)
+                if now and now < available then
+                    state.spiritKeysListed = (state.spiritKeysListed or 0)
+                        + (available - now)
+                    state.spiritKeyListPrice = price / 10
+                    state.spiritKeysInMarket = now
+                    return true
+                end
+            end
+            return false, "Spirit Key listing not confirmed"
+        end)
+        state.marketBusy = false
+        if listed then
+            state.spiritKeyListError = nil
+        else
+            state.spiritKeyListError = ok and reason or tostring(listed)
+        end
+    end
+
+    state.buyMarketMeat = function()
+        if state.marketBusy or state.marketSnipeBusy
+            or not canUseMarket()
+            or os.clock() - (state.marketMeatLastAttemptAt or -100) < 8 then
+            return false
+        end
+        state.marketMeatLastAttemptAt = os.clock()
+        state.marketBusy = true
+        local ok, bought, reason = pcall(function()
+            local meatId = tonumber(itemIDS["Cooked Meat"])
+            if not meatId then return false, "Cooked Meat ID unavailable" end
+            local market, marketError = ensureMarket()
+            if not market then return false, marketError end
+            if not openMarket(market) then
+                return false, "Cannot open Market for Meat"
+            end
+            local cfg = {name = "Cooked Meat", minQuantity = 1,
+                maxTenths = math.huge, purchaseQuantity = 2}
+            local alreadyOwned, ownedError = walletAmount(ITEM_ASSET, meatId)
+            if alreadyOwned == nil then return false, ownedError end
+            if alreadyOwned > 0 then
+                local withdrawn, withdrawError = withdrawItem(cfg, meatId,
+                    math.min(2, math.floor(alreadyOwned)))
+                return withdrawn, withdrawError
+            end
+            local wallet, walletError = walletCoins()
+            if wallet == nil then return false, walletError end
+            if wallet < 20 and (gameUtil.Data.coins or 0) > 5100 then
+                wallet, walletError = depositCoins(100, wallet)
+                if wallet == nil then return false, walletError end
+            end
+            local listing, listingError = itemViewCheap(cfg, meatId, 6, wallet)
+            if not listing then return false, listingError end
+            local amount = math.min(2, math.floor(listing.quantity))
+            local before, beforeError = walletAmount(ITEM_ASSET, meatId)
+            if before == nil then return false, beforeError end
+            packets.MarketRequest.send({buy = {
+                listingId = listing.listingId, quantity = amount,
+                expectedPriceTenths = listing.priceTenths,
+            }})
+            local deadline = os.clock() + 15
+            while canUseMarket() and os.clock() < deadline do
+                task.wait(0.5)
+                local now = walletAmount(ITEM_ASSET, meatId)
+                if now and now >= before + amount then
+                    local withdrawn, withdrawError =
+                        withdrawItem(cfg, meatId, amount)
+                    if not withdrawn then return false, withdrawError end
+                    state.marketMeatBought =
+                        (state.marketMeatBought or 0) + amount
+                    return true
+                end
+            end
+            return false, "Meat purchase not confirmed"
+        end)
+        state.marketBusy = false
+        if bought then
+            state.marketMeatError = nil
+        else
+            state.marketMeatError = ok and reason or tostring(bought)
+        end
+        return ok and bought == true
+    end
+
+    local function saveSnipeDebug(payload, itemId)
+        if type(writefile) ~= "function" then return end
+        if state.marketSnipeDebugSaved then return end
+        state.marketSnipeDebugSaved = true
+        local item = type(payload) == "table" and payload.item
+        local sample = nil
+        if type(item) == "table" and type(item.listings) == "table"
+            and item.listings[1] then
+            local first = item.listings[1]
+            sample = {
+                itemId = first.itemId, listingType = first.listingType,
+                priceTenths = first.priceTenths, quantity = first.quantity,
+                uniquePurchase = first.uniquePurchase,
+                listingIdType = type(first.listingId),
+            }
+        end
+        local keys = {}
+        for key in pairs(payload) do keys[#keys + 1] = tostring(key) end
+        pcall(writefile, snipeDebugFile, HttpService:JSONEncode({
+            player = player.Name, at = workspace:GetServerTimeNow(),
+            payloadKeys = keys, wantedItemId = itemId,
+            listingCount = type(item) == "table"
+                and type(item.listings) == "table"
+                and #item.listings or 0,
+            sample = sample,
+            item = state.marketSnipeItem, maxPrice = state.marketSnipeMaxPrice,
+        }))
+    end
+
+    local function snipeStep()
+        local cfg = marketBuyConfig()
+        if not cfg then return end
+        state.marketSnipeItem = cfg.name
+        state.marketSnipeMaxPrice = cfg.maxPrice
+        state.marketReserve = cfg.marketReserve
+        if state.marketBusy or state.treeMoveActive
+            or state.movementTween then return end
+        if not canUseMarket() then return end
+        -- Spread Market requests across accounts in the same VIP. The
+        -- combined group still checks each item repeatedly, without a burst
+        -- of simultaneous itemView requests after a synchronized rejoin.
+        if state.marketSnipeRefreshedAt == nil then
+            state.marketSnipeRefreshedAt = os.clock()
+                - cfg.refreshSeconds + (state.accountIndex or 0)
+        end
+        if os.clock() - state.marketSnipeRefreshedAt
+            < cfg.refreshSeconds then return end
+        state.marketSnipeRefreshedAt = os.clock()
+        local itemId = itemIdFor(cfg)
+        if not itemId then
+            state.marketSnipeError = "unknown item id for " .. cfg.name
+            return
+        end
+        local market, marketError = ensureMarket()
+        if not market then
+            state.marketSnipeError = marketError or "no Market"
+            return
+        end
+        if not openMarket(market) then
+            state.marketSnipeError = "cannot open Market"
+            return
+        end
+        local wallet, walletError = walletCoins()
+        if not wallet then
+            state.marketSnipeOpenId = nil
+            state.marketSnipeError = walletError
+            return
+        end
+        state.marketWallet = wallet
+        local pocket = math.floor(gameUtil.Data.coins or 0)
+        local available = math.max(0, pocket - cfg.starterPocketReserve)
+        if wallet < cfg.initialDeposit and available > 0 then
+            local amount = math.min(math.ceil(cfg.initialDeposit - wallet),
+                available)
+            if amount > 0 then
+                local deposited, depositError = depositCoins(amount, wallet, 15)
+                if deposited then
+                    wallet = deposited
+                    state.marketSnipeBootstrapped = true
+                    state.marketWallet = wallet
+                else
+                    state.marketSnipeError = depositError
+                end
+            end
+        end
+        available = math.max(0,
+            math.floor(gameUtil.Data.coins or 0) - cfg.pocketReserve)
+        if wallet > 0 and wallet < cfg.marketReserve and available > 0 then
+            local amount = math.floor(math.min(cfg.marketReserve - wallet, available))
+            if amount > 0 then
+                local deposited, depositError = depositCoins(amount, wallet, 15)
+                if deposited then
+                    wallet = deposited
+                    state.marketWallet = wallet
+                else
+                    state.marketSnipeError = depositError
+                end
+            end
+        end
+        if wallet <= 0 then return end
+        -- Items bought earlier stay in the Market item wallet until withdrawn.
+        local inWallet = walletAmount(ITEM_ASSET, itemId)
+        if inWallet and inWallet > 0 then
+            local withdrawn, withdrawError = withdrawItem(cfg, itemId, inWallet)
+            if not withdrawn then
+                state.marketSnipeError = withdrawError
+                return
+            end
+        end
+        -- The game needs time between a wallet/Market request and itemView.
+        -- Sending them back-to-back produced wallets but no item response.
+        task.wait(1)
+        if not canUseMarket() then return end
+        local listing, listingError, payload = itemViewCheap(cfg, itemId, 6, wallet)
+        if payload then saveSnipeDebug(payload, itemId) end
+        if not listing then
+            state.marketSnipeError = listingError
+            return
+        end
+        local price = tonumber(listing.priceTenths) or 0
+        local qty = math.floor(tonumber(listing.quantity) or 0)
+        if qty < cfg.minQuantity or qty * price > wallet * 10 then
+            state.marketSnipeError = "listing quantity or wallet changed"
+            return
+        end
+        state.marketSnipeError = nil
+        state.marketSnipeLastItem = cfg.name
+        state.marketSnipeLastQty = qty
+        state.marketSnipeLastPrice = price / 10
+        local beforeItems = walletAmount(ITEM_ASSET, itemId)
+        if beforeItems == nil then
+            state.marketSnipeError = "cannot read item wallet before purchase"
+            return
+        end
+        packets.MarketRequest.send({buy = {
+            listingId = listing.listingId,
+            quantity = qty,
+            expectedPriceTenths = price,
+        }})
+        local deadline = os.clock() + 20
+        local bought, afterWallet = nil, nil
+        while canUseMarket() and os.clock() < deadline do
+            task.wait(1)
+            local now = walletAmount(ITEM_ASSET, itemId)
+            local latestWallet = walletCoins()
+            if now and now > beforeItems and latestWallet
+                and latestWallet < wallet then
+                bought = now - beforeItems
+                afterWallet = latestWallet
+                break
+            end
+        end
+        if not bought then
+            state.marketSnipeError = "buy not confirmed"
+            return
+        end
+        local spent = wallet - afterWallet
+        if spent <= 0 or spent > qty * price / 10 + 0.1 then
+            state.marketSnipeError = "purchase amount mismatch"
+            return
+        end
+        state.marketSnipeBuys = (state.marketSnipeBuys or 0) + 1
+        state.marketSnipeBought = (state.marketSnipeBought or 0) + bought
+        state.marketSnipeSpent = (state.marketSnipeSpent or 0) + spent
+        state.marketWallet = afterWallet
+        state.marketSnipeLastSellerId = tonumber(listing.userId)
+        state.marketSnipeError = nil
+        notifyWebhook(cfg, bought, spent, state.marketWallet, listing)
+        local withdrawn, withdrawError = withdrawItem(cfg, itemId, bought)
+        if not withdrawn then state.marketSnipeError = withdrawError end
     end
 
     local function transfer(cfg)
         state.marketBusy = true
         local marketCfg = cfg.coinTransfer
+        local watcherCfg = marketBuyConfig()
         local recipient = state.coinRecipient(player.Name, cfg)
         state.marketRecipient = recipient
-        state.moveToken += 1
-        if state.movementTween then state.movementTween:Cancel() end
         local function finish(success, reason)
             state.marketBusy = false
             getgenv().AutoTreeChrisMarketPending = false
             -- A confirmed Gold purchase has already moved the intended Coins.
             -- If the last wallet refresh times out, do not send the account
-            -- through another Play/Market cycle on the next server.
+            -- through another Market cycle on the next server.
             if success or state.marketBought > 0 then
                 savePending(nil)
                 state.marketDone = true
@@ -3106,14 +4792,6 @@ return function(state)
             else
                 savePending(sessionToken)
                 state.lastError = "market: " .. tostring(reason)
-                local message = tostring(reason)
-                if message:find("Market placement", 1, true)
-                    or message:find("Market position", 1, true)
-                    or message:find("cannot walk out of spawn", 1, true)
-                    or message:find("no valid Market", 1, true) then
-                    retryOnlyAfterNewSession = true
-                    state.marketNeedsRejoin = true
-                end
             end
         end
         local ok, reason = pcall(function()
@@ -3121,22 +4799,36 @@ return function(state)
             if type(sellerId) ~= "number" or sellerId <= 0 then
                 error("recipient username did not resolve")
             end
-            if marketCfg.recipientUserId and sellerId ~= marketCfg.recipientUserId then
-                error("recipient username does not match configured userId")
+            if player:GetAttribute("hasSpawned") ~= true then
+                error("waiting for Bed Spawn")
             end
-            local spawned, spawnError = pressPlay()
-            if not spawned then error(spawnError) end
             local market, placeError = placeMarket()
             if not market then error(placeError) end
             local root = rootPart()
-            if not root or (root.Position - market:GetPivot().Position).Magnitude > 40 then
+            if not root then error("character missing") end
+            if not watcherCfg
+                and (root.Position - market:GetPivot().Position).Magnitude > 40 then
                 error("too far from Market")
             end
-            packets.InteractStructure.send({itemID = 0,
-                entityID = market:GetAttribute("EntityID")})
-            task.wait(0.5)
+            if not openMarket(market) then error("cannot open Market") end
             local wallet, walletError = walletCoins()
-            if not wallet then error(walletError) end
+            if not wallet then
+                state.marketSnipeOpenId = nil
+                if not openMarket(market) then error(walletError) end
+                wallet, walletError = walletCoins()
+                if not wallet and watcherCfg
+                    and (root.Position - market:GetPivot().Position).Magnitude > 40 then
+                    -- Remote interaction failed; fall back to a Market near us.
+                    local near, nearError = placeMarket(true)
+                    if near and near ~= market and openMarket(near) then
+                        market = near
+                        wallet, walletError = walletCoins()
+                    else
+                        walletError = nearError or walletError
+                    end
+                end
+                if not wallet then error(walletError) end
+            end
             local listing, listingError = sellerListing(sellerId)
             if not listing then error(listingError) end
             if not gameUtil.Data or type(gameUtil.Data.coins) ~= "number" then
@@ -3155,12 +4847,14 @@ return function(state)
                 wallet, walletError = depositCoins(surplus, wallet)
                 if not wallet then error(walletError) end
             end
-            if wallet >= PRICE then
-                local purchased, purchaseError = purchaseAll(wallet, sellerId)
+            local reserve = watcherCfg and watcherCfg.marketReserve or 0
+            if wallet - reserve >= PRICE then
+                local purchased, purchaseError =
+                    purchaseAll(wallet, sellerId, reserve)
                 if not purchased then error(purchaseError) end
             end
-            -- The sub-10,000 remainder stays in the Market wallet and joins
-            -- future deposits; the pocket keeps exactly the configured reserve.
+            -- Watchers keep marketReserve in the Market wallet for cheap buys;
+            -- everyone else keeps only the sub-10,000 remainder.
         end)
         finish(ok, reason)
     end
@@ -3174,6 +4868,22 @@ return function(state)
 
     while state.active do
         local ok, err = pcall(function()
+            if state.mode == "ON"
+                and (quantity("Spirit Key") > 0 or state.spiritKeyDepositPending)
+                and not state.marketBusy then
+                secureSpiritKeys()
+            end
+            if state.mode == "ON" and not state.marketBusy then
+                listSpiritKeys()
+            end
+            if marketBuyConfig() and not state.marketBusy then
+                state.marketSnipeBusy = true
+                local snipeOk, snipeErr = pcall(snipeStep)
+                state.marketSnipeBusy = false
+                if not snipeOk then
+                    state.marketSnipeError = tostring(snipeErr)
+                end
+            end
             local cfg = state.getConfig()
             local marketCfg = cfg.coinTransfer
             local saved = pendingJob()
@@ -3195,15 +4905,20 @@ return function(state)
                 -- Recover Coins left in the Market wallet by an interrupted
                 -- deposit, even if the pocket balance fell below 50,000.
                 lastWalletAuditAt = os.clock()
+                local watcherCfg = marketBuyConfig()
+                local auditThreshold = watcherCfg
+                    and watcherCfg.marketReserve + PRICE or PRICE
                 local wallet = walletCoins()
-                if wallet and wallet >= PRICE then
+                if wallet and wallet >= auditThreshold then
                     savePending("wallet-recovery")
                     saved = "wallet-recovery"
                 end
             end
             state.marketPending = saved ~= nil
             if saved and running() and not state.marketBusy
-                and not retryOnlyAfterNewSession
+                and state.prepOwnBed == true
+                and not state.treeMoveActive
+                and not state.movementTween
                 and os.clock() - marketStartedAt >= firstAttemptDelay
                 and (saved ~= sessionToken
                     or os.clock() - lastMarketAttemptAt >= 20) then
@@ -3345,7 +5060,7 @@ task.spawn(function()
     do
         waitUntil(function()
             local ownerId = workspace:GetAttribute("isVip")
-            local expected = 1158349421 -- SSugarSha VIP owner
+            local expected = 1158349421 -- SsugarSha VIP owner
             if type(isfile) == "function" and type(readfile) == "function"
                 and isfile("Minhduc_Tree_Settings.json") then
                 local ok, settings = pcall(function()
@@ -3389,42 +5104,47 @@ end)
 ]====]
 
 repeat task.wait(0.5) until game:IsLoaded() and game:GetService("Players").LocalPlayer
-local player = game:GetService("Players").LocalPlayer
-local MEMBERS = {
-    Jupiterjoker2077 = true,
-    minhduc137clone1 = true,
-    minhduc137clone2 = true,
-    minhduc137clone3 = true,
-    minhducc137clone4 = true,
-    minhducc137clone5 = true,
-    minhduc137clone6 = true,
-    minhducc137clone7 = true,
-    minhducc137clone8 = true,
-    minhducc137clone9 = true,
-    minhducc137clone10 = true,
-    ASFMAREC = true,
-}
-if game.PlaceId ~= 11729688377 or not MEMBERS[player.Name] then return end
+if type(setfpscap) == "function" then pcall(setfpscap, 15) end
+local roster = {"Jupiterjoker2077", "minhduc137clone1", "minhduc137clone2", "minhduc137clone3", "minhducc137clone4", "minhducc137clone5", "minhduc137clone6", "minhducc137clone7", "minhducc137clone8", "minhducc137clone9", "minhducc137clone10", "ASFMAREC"}
+local member = false
+for _, name in ipairs(roster) do
+    if game:GetService("Players").LocalPlayer.Name == name then member = true end
+end
+if game.PlaceId ~= 11729688377 or not member then return end
 local HttpService = game:GetService("HttpService")
-assert(type(writefile) == "function" and type(readfile) == "function",
-    "Volt writefile/readfile is required for teleport persistence")
-local configJson = HttpService:JSONEncode(CONFIG)
+local farmConfig = {
+    vipOwnerId = CONFIG.vipOwnerId, lootPlayer = CONFIG.lootPlayer,
+    combinedRoster = roster, rejoinEnabled = false,
+    swingWaitSeconds = 0.335, postKickWaitSeconds = 1,
+    teleportStaggerSeconds = 0,
+    coinTransfer = {enabled = true, threshold = CONFIG.coinTransferAt,
+        reserve = 5000, recipientUsername = CONFIG.coinRecipient,
+        sources = {}, recipientBySource = {}},
+    marketBuy = {enabled = true, watcherIndexes = {},
+        pocketReserve = 5000, starterPocketReserve = 2000,
+        marketReserve = 10000, initialDeposit = 3000,
+        refreshSeconds = 10,
+        items = {
+            {name = "Magnetite", maxPrice = 4, minQuantity = 201},
+            {name = "Gold", maxPrice = 4, minQuantity = 201},
+            {name = "Crystal Chunk", maxPrice = 8, minQuantity = 51},
+        }},
+    rebirth = {enabled = CONFIG.rebirth, stopAtMojo = CONFIG.stopAtMojo,
+        accounts = {[CONFIG.lootPlayer] = false}},
+}
 writefile("Minhduc_Tree_Farm.lua",
     'local USER_CONFIG = game:GetService("HttpService"):JSONDecode([==['
-    .. configJson .. ']==])\n' .. FARM_BODY)
+    .. HttpService:JSONEncode(farmConfig) .. ']==])\n' .. FARM_BODY)
 writefile("Minhduc_Tree_Bed.lua", BED_SOURCE)
 writefile("Minhduc_Tree_Market.lua", MARKET_SOURCE)
+writefile("Minhduc_Tree_Loader.lua", LOADER_SOURCE)
 writefile("Minhduc_Tree_Settings.json",
     HttpService:JSONEncode({vipOwnerId = CONFIG.vipOwnerId,
-        autoWish = CONFIG.autoWish,
-        wishAccounts = {"Jupiterjoker2077", "minhduc137clone1", "minhduc137clone2", "minhduc137clone3", "minhducc137clone4", "minhducc137clone5", "minhduc137clone6", "minhducc137clone7", "minhducc137clone8", "minhducc137clone9", "minhducc137clone10", "ASFMAREC"}}))
-writefile("Minhduc_Tree_Loader.lua", LOADER_SOURCE)
-if type(isfile) == "function"
-    and not isfile("Minhduc_Tree_Rebirth_Enabled_V2.txt") then
-    writefile("Minhduc_Tree_Config.json", '{"rebirth":{"enabled":true}}')
-    writefile("Minhduc_Tree_Rebirth_Enabled_V2.txt", "applied")
-end
-if type(isfile) == "function" and not isfile("Minhduc_Tree_Group_Mode.txt") then
+        wishAccounts = roster, autoWish = {enabled = true,
+            totalWishThreshold = 2000, intervalSeconds = 0.5}}))
+writefile("Minhduc_Tree_Config.json",
+    HttpService:JSONEncode({rebirth = {enabled = CONFIG.rebirth}}))
+if not isfile("Minhduc_Tree_Group_Mode.txt") then
     writefile("Minhduc_Tree_Group_Mode.txt", "ON")
 end
 local genv = getgenv and getgenv() or _G
