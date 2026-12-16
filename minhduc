@@ -2,7 +2,7 @@
 local CONFIG = {
     vipOwnerId = 1158349421,
     lootPlayer = "Jupiterjoker2077",
-    coinRecipient = "SsugarSha",
+    coinRecipient = "SSugarSha ",
     rebirth = true,
     stopAtMojo = 999,
     coinTransferAt = 50000,
