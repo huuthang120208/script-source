@@ -522,15 +522,8 @@ local function ensureHealth()
     if os.clock() - lastEatAttempt < 1.2 then return end
     local bagIndex, count = inventoryIndex("Cooked Meat")
     if count < 1 then
-        if state.marketBusy then return end
-        if humanoid.Health > 75 and type(state.buyMarketMeat) == "function" then
-            state.buyMarketMeat()
-        end
+        if not buyFromShop("Cooked Meat") then return end
         bagIndex, count = inventoryIndex("Cooked Meat")
-        if count < 1 then
-            if not buyFromShop("Cooked Meat") then return end
-            bagIndex, count = inventoryIndex("Cooked Meat")
-        end
     end
     if not bagIndex or count < 1 then return end
     lastEatAttempt = os.clock()
@@ -1401,22 +1394,29 @@ local function pickup()
                         bedCandidates[#bedCandidates + 1] = name
                     end
                 end
-            elseif essenceEnabled(name, cfg)
-                and type(isfile) == "function" and type(readfile) == "function" then
+            elseif essenceEnabled(name, cfg) then
                 local file = "MinhducTree_Status_" .. name .. ".json"
-                if isfile(file) then
-                    local ok, status = pcall(function()
+                local status
+                if type(isfile) == "function" and type(readfile) == "function"
+                    and isfile(file) then
+                    local ok, parsed = pcall(function()
                         return HttpService:JSONDecode(readfile(file))
                     end)
-                    if ok and type(status) == "table" and status.jobId == game.JobId
-                        and type(status.at) == "number" and now - status.at < 5
-                        and status.spawned and type(status.level) == "number"
-                        and type(status.mojo) == "number" and status.level < 100
-                        then
-                        candidates[#candidates + 1] = name
-                        if status.level < 13 then
-                            bedCandidates[#bedCandidates + 1] = name
-                        end
+                    if ok and type(parsed) == "table"
+                        and parsed.jobId == game.JobId
+                        and type(parsed.at) == "number" and now - parsed.at < 5 then
+                        status = parsed
+                    end
+                end
+                local stats = member:FindFirstChild("leaderstats")
+                local levelValue = stats and stats:FindFirstChild("Level")
+                local level = status and status.level
+                    or levelValue and tonumber(levelValue.Value)
+                if (not status or status.spawned)
+                    and (level == nil or level < 100) then
+                    candidates[#candidates + 1] = name
+                    if level and level < 13 then
+                        bedCandidates[#bedCandidates + 1] = name
                     end
                 end
             end
@@ -1458,6 +1458,15 @@ local function pickup()
     local waitingForStationaryPickup = false
     local pickupNow = os.clock()
     local drops = items:GetChildren()
+    if not state.essenceSeenAt then state.essenceSeenAt = {} end
+    if os.clock() - (state.essenceSeenCleanupAt or -100) >= 60 then
+        state.essenceSeenCleanupAt = os.clock()
+        for entityId, seenAt in pairs(state.essenceSeenAt) do
+            if os.clock() - seenAt > 120 then
+                state.essenceSeenAt[entityId] = nil
+            end
+        end
+    end
     state.pickupScanItems = #drops
     state.pickupAssignedItems = 0
     if player.Name == LOOT_PLAYER then
@@ -1494,6 +1503,8 @@ local function pickup()
                 mine = nearestName == player.Name
             end
             if isEssence and #essenceEligible > 0 then
+                state.essenceSeenAt = state.essenceSeenAt or {}
+                state.essenceSeenAt[id] = state.essenceSeenAt[id] or pickupNow
                 local assigned = essenceEligible[(id % #essenceEligible) + 1]
                 local assignedPos = eligiblePositions[assigned]
                 if not assignedPos
@@ -1509,6 +1520,11 @@ local function pickup()
                     end
                 end
                 mine = assigned == player.Name
+                if not mine and pickupNow - state.essenceSeenAt[id] >= 4
+                    and player:GetAttribute("hasSpawned") == true
+                    and (gameUtil.Data.level or 100) < 100 then
+                    mine = true
+                end
             end
             local distance = (item.Position - root.Position).Magnitude
             if mine and distance < 200 then
@@ -1595,7 +1611,13 @@ task.spawn(function()
         local mode = readGroupMode()
         if (mode == "ON" or mode == "OFF") and mode ~= signaledMode then
             signaledMode = mode
-            task.spawn(signalMode, mode)
+            task.spawn(function()
+                for _ = 1, 2 do
+                    if not state.active or readGroupMode() ~= mode then break end
+                    signalMode(mode)
+                    task.wait(0.25)
+                end
+            end)
         end
         for _, peer in ipairs(Players:GetPlayers()) do
             if peer ~= player and table.find(ALL_ACCOUNTS, peer.Name) then
@@ -1606,8 +1628,8 @@ task.spawn(function()
                     local wave, point, cheer = false, false, false
                     for _, track in ipairs(animator:GetPlayingAnimationTracks()) do
                         local id = track.Animation and track.Animation.AnimationId
-                        if id == MODE_WAVE then wave = true end
-                        if id == MODE_POINT then point = true end
+                        if id == MODE_WAVE and not track.Looped then wave = true end
+                        if id == MODE_POINT and not track.Looped then point = true end
                         if id == MODE_CHEER then cheer = true end
                     end
                     local received = cheer and wave and not point and "OFF"
@@ -1616,6 +1638,7 @@ task.spawn(function()
                         signaledMode = received
                         pcall(writefile, modeFile, received)
                         state.noIpModeReceives = (state.noIpModeReceives or 0) + 1
+                        task.spawn(signalMode, received)
                     end
                 end
             end
@@ -2185,21 +2208,31 @@ task.spawn(function()
                 local healthOk, healthError = pcall(ensureHealth)
                 state.healthBusy = false
                 if not healthOk then error(healthError) end
-                if not state.marketBusy then
-                    if select(2, inventoryIndex("Cooked Meat")) < 1 then
-                        if type(state.buyMarketMeat) == "function" then
-                            state.buyMarketMeat()
-                        end
-                        if select(2, inventoryIndex("Cooked Meat")) < 2 then
-                            buyFromShop("Cooked Meat")
-                        end
-                    end
-                    ensureAxe()
-                end
+                if not state.marketBusy then ensureAxe() end
             end
         end)
         if not ok then state.lastError = tostring(err) end
         task.wait(1)
+    end
+end)
+
+-- Market Meat is a low-priority refill. HP recovery runs independently.
+task.spawn(function()
+    while state.active do
+        local ok, err = pcall(function()
+            local character = player.Character
+            local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+            if (state.mode == "ON" or state.mode == "OFF")
+                and not state.marketBusy and not state.rebirthBusy
+                and player:GetAttribute("hasSpawned") == true
+                and humanoid and humanoid.Health >= 95
+                and select(2, inventoryIndex("Cooked Meat")) < 1
+                and type(state.buyMarketMeat) == "function" then
+                state.buyMarketMeat()
+            end
+        end)
+        if not ok then state.marketMeatError = tostring(err) end
+        task.wait(3)
     end
 end)
 
@@ -3039,6 +3072,7 @@ task.spawn(function()
 		local config, err = readTreeConfig()
 		if not config then return false, err end
 		config.rebirth.enabled = not rebirthEnabled()
+		config.rebirth.manuallySet = true
 		local ok, writeError = pcall(function()
 			writefile(TREE_CONFIG_FILE, HttpService:JSONEncode(config))
 		end)
@@ -3189,23 +3223,57 @@ task.spawn(function()
 			saveRollLedger()
 		end
 	end
+	local EMPTY_WAVE = "rbxassetid://507770239"
+	local EMPTY_POINT = "rbxassetid://507770453"
+	local emptyTracks, emptyAnimator
+	local function stopEmptySignal()
+		if emptyTracks then
+			for _, track in ipairs(emptyTracks) do
+				pcall(function() track:Stop(0.1) end)
+				local animation = track.Animation
+				if animation then pcall(function() animation:Destroy() end) end
+			end
+		end
+		emptyTracks, emptyAnimator = nil, nil
+	end
+	local function updateEmptySignal(remaining, mode)
+		if mode ~= "OFF" or remaining ~= 0 then stopEmptySignal() return end
+		local character = Player.Character
+		local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+		local animator = humanoid and humanoid:FindFirstChildOfClass("Animator")
+		if not animator then stopEmptySignal() return end
+		if emptyAnimator == animator and emptyTracks
+			and emptyTracks[1].IsPlaying and emptyTracks[2].IsPlaying then return end
+		stopEmptySignal()
+		local tracks = {}
+		emptyTracks, emptyAnimator = tracks, animator
+		for _, id in ipairs({EMPTY_WAVE, EMPTY_POINT}) do
+			local animation = Instance.new("Animation")
+			animation.AnimationId = id
+			local ok, track = pcall(function() return animator:LoadAnimation(animation) end)
+			if not ok then animation:Destroy() stopEmptySignal() return end
+			track.Priority = Enum.AnimationPriority.Idle
+			track.Looped = true
+			track:Play(0.1, 0.1, 1)
+			tracks[#tracks + 1] = track
+		end
+	end
 	local function allWishesSpent()
 		local present = Players:GetPlayers()
-		if #present == 0 then return false end
-		local now = workspace:GetServerTimeNow()
+		if #present == 0 or ownWishes() ~= 0 then return false end
 		for _, member in ipairs(present) do
-			local name = member.Name
-			local file = "Minhduc_AutoWish_Status_" .. name .. ".json"
-			if type(isfile) ~= "function" or type(readfile) ~= "function"
-				or not isfile(file) then return false end
-			local ok, status = pcall(function()
-				return HttpService:JSONDecode(readfile(file))
-			end)
-			if not ok or type(status) ~= "table" or status.player ~= name
-				or status.wishCounterVersion ~= 2
-				or status.mode ~= "OFF" or status.wishes ~= 0
-				or type(status.at) ~= "number" or now - status.at > 15 then
-				return false
+			if member ~= Player then
+				local character = member.Character
+				local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+				local animator = humanoid and humanoid:FindFirstChildOfClass("Animator")
+				if not animator then return false end
+				local wave, point = false, false
+				for _, track in ipairs(animator:GetPlayingAnimationTracks()) do
+					local id = track.Animation and track.Animation.AnimationId
+					if id == EMPTY_WAVE then wave = true end
+					if id == EMPTY_POINT then point = true end
+				end
+				if not wave or not point then return false end
 			end
 		end
 		return true
@@ -3213,6 +3281,7 @@ task.spawn(function()
 	local function autoWishStep()
 		local remaining = ownWishes()
 		recordWishBalance(remaining)
+		updateEmptySignal(remaining, readGroupMode())
 		if type(writefile) == "function"
 			and os.clock() - lastWishStatusWrite >= 5 then
 			lastWishStatusWrite = os.clock()
@@ -4140,6 +4209,10 @@ return function(state)
     local function placeMarket(forceNear)
         local root = rootPart()
         if not root then return nil, "character missing" end
+        if not state.treePosition
+            or (root.Position - state.treePosition).Magnitude > 30 then
+            return nil, "waiting to reach tree before placing Market"
+        end
         -- Watchers keep one Market structure so its Coin wallet stays theirs.
         if marketBuyConfig() and not forceNear then
             local known = marketByEntityId(state.marketSnipeEntityId)
@@ -4942,18 +5015,18 @@ task.spawn(function()
     local genv = getgenv and getgenv() or _G
     local PLACE_ID = 11729688377
     local groupPort = {
-        Jupiterjoker2077 = 28440,
-        minhduc137clone1 = 28440,
-        minhduc137clone2 = 28440,
-        minhduc137clone3 = 28440,
-        minhducc137clone4 = 28440,
-        minhducc137clone5 = 28440,
-        minhduc137clone6 = 28440,
-        minhducc137clone7 = 28440,
-        minhducc137clone8 = 28440,
-        minhducc137clone9 = 28440,
-        minhducc137clone10 = 28440,
-        ASFMAREC = 28440
+        Jupiterjoker2077 = true,
+        minhduc137clone1 = true,
+        minhduc137clone2 = true,
+        minhduc137clone3 = true,
+        minhducc137clone4 = true,
+        minhducc137clone5 = true,
+        minhduc137clone6 = true,
+        minhducc137clone7 = true,
+        minhducc137clone8 = true,
+        minhducc137clone9 = true,
+        minhducc137clone10 = true,
+        ASFMAREC = true
     }
     local function waitUntil(predicate, stage, status)
         while true do
@@ -4990,7 +5063,7 @@ task.spawn(function()
         if type(writefile) == "function" then
             pcall(writefile, "Minhduc_Tree_Loader_Status_" .. player.Name .. ".json",
                 HttpService:JSONEncode({player = player.Name, jobId = game.JobId,
-                    coordinatorPort = port,
+                    syncMode = "NO_LAN",
                     stage = stage, at = workspace:GetServerTimeNow(),
                     gameLoadedAt = loader.gameLoadedAt,
                     uiReadyAt = loader.uiReadyAt,
@@ -5104,13 +5177,13 @@ end)
 ]====]
 
 repeat task.wait(0.5) until game:IsLoaded() and game:GetService("Players").LocalPlayer
-if type(setfpscap) == "function" then pcall(setfpscap, 15) end
 local roster = {"Jupiterjoker2077", "minhduc137clone1", "minhduc137clone2", "minhduc137clone3", "minhducc137clone4", "minhducc137clone5", "minhduc137clone6", "minhducc137clone7", "minhducc137clone8", "minhducc137clone9", "minhducc137clone10", "ASFMAREC"}
 local member = false
 for _, name in ipairs(roster) do
     if game:GetService("Players").LocalPlayer.Name == name then member = true end
 end
 if game.PlaceId ~= 11729688377 or not member then return end
+if type(setfpscap) == "function" then pcall(setfpscap, 15) end
 local HttpService = game:GetService("HttpService")
 local farmConfig = {
     vipOwnerId = CONFIG.vipOwnerId, lootPlayer = CONFIG.lootPlayer,
@@ -5141,9 +5214,19 @@ writefile("Minhduc_Tree_Loader.lua", LOADER_SOURCE)
 writefile("Minhduc_Tree_Settings.json",
     HttpService:JSONEncode({vipOwnerId = CONFIG.vipOwnerId,
         wishAccounts = roster, autoWish = {enabled = true,
-            totalWishThreshold = 2000, intervalSeconds = 0.5}}))
-writefile("Minhduc_Tree_Config.json",
-    HttpService:JSONEncode({rebirth = {enabled = CONFIG.rebirth}}))
+            intervalSeconds = 0.5}}))
+local rebirthSetting = {rebirth = {enabled = CONFIG.rebirth}}
+if isfile("Minhduc_Tree_Config.json") then
+    local ok, saved = pcall(function()
+        return HttpService:JSONDecode(readfile("Minhduc_Tree_Config.json"))
+    end)
+    if ok and type(saved) == "table" and type(saved.rebirth) == "table"
+        and saved.rebirth.manuallySet == true
+        and type(saved.rebirth.enabled) == "boolean" then
+        rebirthSetting = saved
+    end
+end
+writefile("Minhduc_Tree_Config.json", HttpService:JSONEncode(rebirthSetting))
 if not isfile("Minhduc_Tree_Group_Mode.txt") then
     writefile("Minhduc_Tree_Group_Mode.txt", "ON")
 end
