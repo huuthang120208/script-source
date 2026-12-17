@@ -1,8 +1,8 @@
--- Minhduc NO_LAN. Same VIP across several computers.
+
 local CONFIG = {
     vipOwnerId = 1158349421,
     lootPlayer = "Jupiterjoker2077",
-    coinRecipient = "SSugarSha ",
+    coinRecipient = "SSugarSha",
     rebirth = true,
     stopAtMojo = 999,
     coinTransferAt = 50000,
@@ -2023,6 +2023,7 @@ local function saveStatus()
             rebirths = gameUtil and gameUtil.Data and gameUtil.Data.rebirths,
             spawned = player:GetAttribute("hasSpawned") == true,
             rebirthBusy = state.rebirthBusy, rebirthsDone = state.rebirthsDone,
+            rebirthWaitReason = state.rebirthWaitReason,
             mojoUnlocksDone = state.mojoUnlocksDone,
             mojoUnlockError = state.mojoUnlockError,
             mojoUnlocksComplete = mojoUnlocksComplete(),
@@ -2047,35 +2048,41 @@ local function scheduleRejoin() end
 local function tryRebirth()
     local cfg = getConfig()
     if not rebirthEnabled(player.Name, cfg) then return end
-    if state.mode ~= "ON" or state.marketBusy or state.marketPending
-        or state.marketDone or state.rejoining or state.rebirthBusy then return end
+    if state.mode ~= "ON" or state.rebirthBusy then return end
     if player:GetAttribute("hasSpawned") ~= true then return end
-    -- A rebirth before the first Bed is placed strands a new account at
-    -- SpawnGui with no Bed Spawn option and no nearby Essence to level up.
-    if state.prepOwnBed ~= true then return end
     if not loadPackets() or not gameUtil.Data then return end
     local data = gameUtil.Data
     if (data.level or 0) < 100 then return end
     if (data.mojo or 0) >= cfg.rebirth.stopAtMojo then return end
-    if affordableMojoUnlock() then
-        -- Spend available Mojo on required unlocks before rebirthing again.
+    -- Finish an active Market request. Pending and completed transfers do
+    -- not hold level-100 accounts in place.
+    if state.marketBusy then
+        state.rebirthWaitReason = "finishing Market request"
         return
     end
-    if coinTransferEnabled(player.Name, cfg)
-        and (data.coins or 0) >= cfg.coinTransfer.threshold then return end
     if select(2, inventoryIndex("Spirit Key")) > 0
         or state.spiritKeyDepositPending then
-        if type(state.secureSpiritKeys) ~= "function" then
-            state.spiritKeySecureError = "Market Spirit Key protection is unavailable"
-            return
-        end
-        local secured, reason = state.secureSpiritKeys()
-        if not secured then
-            state.spiritKeySecureError = reason or "Spirit Key deposit not confirmed"
-            return
+        state.rebirthProtectStartedAt = state.rebirthProtectStartedAt or os.clock()
+        if os.clock() - state.rebirthProtectStartedAt < 20 then
+            if type(state.secureSpiritKeys) == "function" then
+                local secured, reason = state.secureSpiritKeys()
+                if not secured then
+                    state.spiritKeySecureError = reason or "saving Spirit Key"
+                    state.rebirthWaitReason = "saving Spirit Key"
+                    return
+                end
+            else
+                state.spiritKeySecureError = "Market Spirit Key protection is unavailable"
+                state.rebirthWaitReason = "saving Spirit Key"
+                return
+            end
+        else
+            state.spiritKeySecureError = "Spirit Key not secured before rebirth"
         end
     end
-    if os.clock() - lastRebirthAttempt < 45 then return end
+    state.rebirthProtectStartedAt = nil
+    state.rebirthWaitReason = nil
+    if os.clock() - lastRebirthAttempt < 10 then return end
     lastRebirthAttempt = os.clock()
     local beforeMojo, beforeRebirths = data.mojo or 0, data.rebirths or 0
     state.rebirthBusy = true
@@ -4843,6 +4850,7 @@ return function(state)
     end
 
     local function transfer(cfg)
+        local boughtBeforeTransfer = state.marketBought or 0
         state.marketBusy = true
         local marketCfg = cfg.coinTransfer
         local watcherCfg = marketBuyConfig()
@@ -4851,12 +4859,11 @@ return function(state)
         local function finish(success, reason)
             state.marketBusy = false
             getgenv().AutoTreeChrisMarketPending = false
-            -- A confirmed Gold purchase has already moved the intended Coins.
-            -- If the last wallet refresh times out, do not send the account
-            -- through another Market cycle on the next server.
-            if success or state.marketBought > 0 then
+            -- A confirmed purchase clears only this transfer cycle.
+            -- Future 50k balances can trigger another transfer in this VIP.
+            if success or (state.marketBought or 0) > boughtBeforeTransfer then
                 savePending(nil)
-                state.marketDone = true
+                state.marketDone = false -- keep transferring on later 50k cycles
                 if success then
                     state.lastError = nil
                 else
@@ -5215,13 +5222,14 @@ writefile("Minhduc_Tree_Settings.json",
     HttpService:JSONEncode({vipOwnerId = CONFIG.vipOwnerId,
         wishAccounts = roster, autoWish = {enabled = true,
             intervalSeconds = 0.5}}))
-local rebirthSetting = {rebirth = {enabled = CONFIG.rebirth}}
+local rebirthSetting = {rebirth = {enabled = CONFIG.rebirth, revision = 2}}
 if isfile("Minhduc_Tree_Config.json") then
     local ok, saved = pcall(function()
         return HttpService:JSONDecode(readfile("Minhduc_Tree_Config.json"))
     end)
     if ok and type(saved) == "table" and type(saved.rebirth) == "table"
         and saved.rebirth.manuallySet == true
+        and saved.rebirth.revision == 2
         and type(saved.rebirth.enabled) == "boolean" then
         rebirthSetting = saved
     end
