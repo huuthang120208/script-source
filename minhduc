@@ -2787,7 +2787,7 @@ task.spawn(function()
 
 	local groupBtn = Instance.new("TextButton")
 	groupBtn.Name = "TreeGroupButton"
-	groupBtn.Size = UDim2.fromOffset(66, 34)
+	groupBtn.Size = UDim2.fromOffset(101, 34)
 	groupBtn.Position = UDim2.fromOffset(6, 46)
 	groupBtn.BorderSizePixel = 0
 	groupBtn.AutoButtonColor = false
@@ -2798,12 +2798,8 @@ task.spawn(function()
 	Instance.new("UICorner", groupBtn).CornerRadius = UDim.new(0, 6)
 	local wishBtn = groupBtn:Clone()
 	wishBtn.Name = "TreeWishButton"
-	wishBtn.Position = UDim2.fromOffset(76, 46)
+	wishBtn.Position = UDim2.fromOffset(111, 46)
 	wishBtn.Parent = frame
-	local crystalBtn = groupBtn:Clone()
-	crystalBtn.Name = "TreePrepButton"
-	crystalBtn.Position = UDim2.fromOffset(146, 46)
-	crystalBtn.Parent = frame
 
 	local rebirthBtn = Instance.new("TextButton")
 	rebirthBtn.Name = "AutoRebirthButton"
@@ -3338,14 +3334,11 @@ task.spawn(function()
 		local mode = readGroupMode()
 		groupBtn.Text = "BẬT"
 		wishBtn.Text = "WISH"
-		crystalBtn.Text = "VỀ CÂY"
 		groupBtn.BackgroundColor3 = mode == "ON"
 			and Color3.fromRGB(46, 150, 70) or Color3.fromRGB(65, 65, 75)
 		wishBtn.BackgroundColor3 = mode == "OFF"
 			and Color3.fromRGB(165, 115, 40) or Color3.fromRGB(65, 65, 75)
-		crystalBtn.BackgroundColor3 = mode == "PREP"
-			and Color3.fromRGB(35, 135, 160) or Color3.fromRGB(65, 65, 75)
-		local showCrystal = mode == "PREP"
+		local showCrystal = false
 		crystalLabel.Visible = showCrystal
 		wishLabel.Position = UDim2.fromOffset(6, showCrystal and 160 or 126)
 		bagLabel.Position = UDim2.fromOffset(6, showCrystal and 194 or 160)
@@ -3410,17 +3403,6 @@ task.spawn(function()
 		pressing, pressedAction, moved = input, function()
 			if writeGroupMode("OFF") then
 				print("[Auto Tree Chris] Đã chuyển toàn nhóm sang WISH")
-			else
-				warn("[Auto Tree Chris] Không ghi được trạng thái vào workspace")
-			end
-		end, false
-		dragStart, startPos = input.Position, frame.Position
-	end)
-	crystalBtn.InputBegan:Connect(function(input)
-		if not isPointer(input) then return end
-		pressing, pressedAction, moved = input, function()
-			if writeGroupMode("PREP") then
-				print("[Auto Tree Chris] Đã chuyển toàn nhóm sang VỀ CÂY")
 			else
 				warn("[Auto Tree Chris] Không ghi được trạng thái vào workspace")
 			end
@@ -4133,18 +4115,14 @@ return function(state)
     local function marketByEntityId(entityId)
         if type(entityId) ~= "number" then return nil end
         for _, market in ipairs(CollectionService:GetTagged("Market")) do
-            if market:GetAttribute("EntityID") == entityId
-                and tonumber(market:GetAttribute("owner")) == player.UserId then
-                return market
-            end
+            if market:GetAttribute("EntityID") == entityId then return market end
         end
     end
 
     local function nearbyMarket(root)
         for _, market in ipairs(CollectionService:GetTagged("Market")) do
             local id = market:GetAttribute("EntityID")
-            if id and tonumber(market:GetAttribute("owner")) == player.UserId
-                and (market:GetPivot().Position - root.Position).Magnitude < 35 then
+            if id and (market:GetPivot().Position - root.Position).Magnitude < 35 then
                 return market
             end
         end
@@ -4155,14 +4133,14 @@ return function(state)
         if not root then return {} end
         local base = (player.UserId % 12) * math.pi / 6
         local candidates = {}
-        for _, radius in ipairs({16, 24, 32}) do
+        for _, radius in ipairs({8, 12, 16, 20}) do
             for i = 0, 11 do
                 local angle = base + i * math.pi / 6
                 local desired = root.Position + Vector3.new(
                     math.cos(angle) * radius, 0, math.sin(angle) * radius)
                 local ground, params = groundAt(desired)
                 if ground then
-                    local cframe = CFrame.new(ground)
+                    local cframe = CFrame.new(ground + Vector3.new(0, 1, 0))
                     local ok, result = pcall(function()
                         return gameUtil.canPlace(player, "Market", cframe, params)
                     end)
@@ -4192,7 +4170,6 @@ return function(state)
     end
 
     local function craftMarket()
-        if quantity("Market") > 0 then return true end
         for _, material in ipairs({{"Stone", 2}, {"Log", 2}, {"Wood", 2}}) do
             while canUseMarket() and quantity(material[1]) < material[2] do
                 if not buyMaterial(material[1]) then
@@ -4201,16 +4178,10 @@ return function(state)
             end
         end
         if not canUseMarket() then return false, "market transfer stopped" end
-        if not gameUtil.canCraftItem("Market", nil, true) then
-            return false, "Market craft requirements not met"
+        if not gameUtil.canCraftItem("Market", player) then
+            return false, "Market placement recipe or level not met"
         end
-        packets.CraftItem.send(itemIDS.Market)
-        local deadline = os.clock() + 5
-        while canUseMarket() and os.clock() < deadline do
-            if quantity("Market") > 0 then return true end
-            task.wait(0.2)
-        end
-        return false, "Market craft not confirmed"
+        return true
     end
 
     local function placeMarket(forceNear)
@@ -4220,25 +4191,37 @@ return function(state)
             or (root.Position - state.treePosition).Magnitude > 30 then
             return nil, "waiting to reach tree before placing Market"
         end
-        -- Watchers keep one Market structure so its Coin wallet stays theirs.
-        if marketBuyConfig() and not forceNear then
-            local known = marketByEntityId(state.marketSnipeEntityId)
-            if known then return known end
+        -- Each farmer places one Market near the tree. A shared Market can
+        -- still handle purchases while a clone gathers crafting materials.
+        local known = marketByEntityId(state.marketSnipeEntityId)
+        if known and tonumber(known:GetAttribute("owner")) == player.UserId
+            and (known:GetPivot().Position - root.Position).Magnitude < 40 then
+            return known
         end
-        local existing = nearbyMarket(root)
-        if existing then
-            if marketBuyConfig() then
-                state.marketSnipeEntityId = existing:GetAttribute("EntityID")
+        local shared = nearbyMarket(root)
+        for _, candidate in ipairs(CollectionService:GetTagged("Market")) do
+            if tonumber(candidate:GetAttribute("owner")) == player.UserId
+                and (candidate:GetPivot().Position - root.Position).Magnitude < 40 then
+                state.marketSnipeEntityId = candidate:GetAttribute("EntityID")
+                return candidate
             end
-            return existing
         end
+        if os.clock() < (state.ownMarketNextAttempt or 0) then
+            if shared then return shared end
+            return nil, "own Market placement cooldown"
+        end
+        state.ownMarketNextAttempt = os.clock() + 60
         local candidates = placementCandidates()
         if #candidates == 0 then
+            if shared then return shared end
             return nil, "no valid Market position near tree"
         end
         local crafted, err = craftMarket()
-        if not crafted then return nil, err end
-        for i = 1, math.min(#candidates, 8) do
+        if not crafted then
+            if shared then return shared end
+            return nil, err
+        end
+        for i = 1, math.min(#candidates, 3) do
             if not canUseMarket() then return nil, "market transfer stopped" end
             local candidate = candidates[i]
             local cframe = candidate.cframe
@@ -4266,11 +4249,9 @@ return function(state)
                     end
                     task.wait(0.2)
                 end
-                if quantity("Market") == 0 then
-                    return nil, "Market item consumed but placement not visible"
-                end
             end
         end
+        if shared then return shared end
         return nil, "Market placement not confirmed near tree"
     end
 
@@ -4414,15 +4395,6 @@ return function(state)
     end
 
     local function ensureMarket()
-        local root = rootPart()
-        if not root then return nil, "character missing" end
-        local known = marketByEntityId(state.marketSnipeEntityId)
-        if known then return known end
-        local existing = nearbyMarket(root)
-        if existing then
-            state.marketSnipeEntityId = existing:GetAttribute("EntityID")
-            return existing
-        end
         local market, err = placeMarket()
         if not market then return nil, err end
         state.marketSnipeEntityId = market:GetAttribute("EntityID")
@@ -4555,63 +4527,6 @@ return function(state)
         return secured, reason
     end
     state.secureSpiritKeys = secureSpiritKeys
-
-    local lastSpiritListAttemptAt = -100
-    local function listSpiritKeys()
-        if state.mode ~= "ON" or state.marketBusy
-            or state.marketSnipeBusy or state.spiritKeyDepositPending
-            or (state.spiritKeyWalletAudited
-                and (state.spiritKeysInMarket or 0) < 1)
-            or os.clock() - lastSpiritListAttemptAt < 30 then return end
-        lastSpiritListAttemptAt = os.clock()
-        state.marketBusy = true
-        local ok, listed, reason = pcall(function()
-            local itemId = tonumber(itemIDS["Spirit Key"])
-            if not itemId then return false, "Spirit Key ID unavailable" end
-            local market, marketError = ensureMarket()
-            if not market then return false, marketError end
-            if not openMarket(market) then
-                return false, "Cannot open Market for Spirit Key listing"
-            end
-            local available, walletError = walletAmount(ITEM_ASSET, itemId)
-            if available == nil then return false, walletError end
-            state.spiritKeysInMarket = available
-            state.spiritKeyWalletAudited = true
-            if available < 1 then return true end
-            local reference, listingError = itemViewCheap({
-                minQuantity = 1, maxTenths = math.huge,
-                excludeOwn = true,
-            }, itemId, 6, math.huge)
-            if not reference then return false, listingError end
-            local price = math.floor(reference.priceTenths) - 10
-            if price < 1 then
-                return false, "Lowest Spirit Key price is at most 1 Coin"
-            end
-            packets.MarketRequest.send({list = {
-                itemId = itemId, listingType = ITEM_LISTING,
-                priceTenths = price, quantity = math.floor(available),
-            }})
-            local deadline = os.clock() + 20
-            while canUseMarket() and os.clock() < deadline do
-                task.wait(0.5)
-                local now = walletAmount(ITEM_ASSET, itemId)
-                if now and now < available then
-                    state.spiritKeysListed = (state.spiritKeysListed or 0)
-                        + (available - now)
-                    state.spiritKeyListPrice = price / 10
-                    state.spiritKeysInMarket = now
-                    return true
-                end
-            end
-            return false, "Spirit Key listing not confirmed"
-        end)
-        state.marketBusy = false
-        if listed then
-            state.spiritKeyListError = nil
-        else
-            state.spiritKeyListError = ok and reason or tostring(listed)
-        end
-    end
 
     state.buyMarketMeat = function()
         if state.marketBusy or state.marketSnipeBusy
@@ -4953,10 +4868,10 @@ return function(state)
                 and not state.marketBusy then
                 secureSpiritKeys()
             end
-            if state.mode == "ON" and not state.marketBusy then
-                listSpiritKeys()
-            end
-            if marketBuyConfig() and not state.marketBusy then
+            if marketBuyConfig() and not state.marketBusy
+                and not pendingJob()
+                and (gameUtil.Data.coins or 0)
+                    < (state.getConfig().coinTransfer.threshold or 50000) then
                 state.marketSnipeBusy = true
                 local snipeOk, snipeErr = pcall(snipeStep)
                 state.marketSnipeBusy = false
@@ -4978,7 +4893,7 @@ return function(state)
                 and coins >= marketCfg.threshold then
                 savePending(sessionToken)
                 saved = sessionToken
-                lastMarketAttemptAt = os.clock() - 20
+                lastMarketAttemptAt = os.clock() - 60
             elseif not saved and enabled and coins
                 and coins < marketCfg.threshold and running()
                 and os.clock() - lastWalletAuditAt >= 60 then
@@ -4999,8 +4914,7 @@ return function(state)
                 and not state.treeMoveActive
                 and not state.movementTween
                 and os.clock() - marketStartedAt >= firstAttemptDelay
-                and (saved ~= sessionToken
-                    or os.clock() - lastMarketAttemptAt >= 20) then
+                and os.clock() - lastMarketAttemptAt >= 60 then
                 lastMarketAttemptAt = os.clock()
                 transfer(cfg)
             end
