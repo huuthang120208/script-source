@@ -1,4 +1,4 @@
-
+-- Minhduc NO_LAN. Same VIP across several computers.
 local CONFIG = {
     vipOwnerId = 1158349421,
     lootPlayer = "Jupiterjoker2077",
@@ -4978,7 +4978,7 @@ return function(state)
                 and coins >= marketCfg.threshold then
                 savePending(sessionToken)
                 saved = sessionToken
-                lastMarketAttemptAt = os.clock()
+                lastMarketAttemptAt = os.clock() - 20
             elseif not saved and enabled and coins
                 and coins < marketCfg.threshold and running()
                 and os.clock() - lastWalletAuditAt >= 60 then
@@ -4996,7 +4996,6 @@ return function(state)
             end
             state.marketPending = saved ~= nil
             if saved and running() and not state.marketBusy
-                and state.prepOwnBed == true
                 and not state.treeMoveActive
                 and not state.movementTween
                 and os.clock() - marketStartedAt >= firstAttemptDelay
@@ -5140,7 +5139,7 @@ task.spawn(function()
     do
         waitUntil(function()
             local ownerId = workspace:GetAttribute("isVip")
-            local expected = 1158349421 -- SsugarSha VIP owner
+            local expected = 1158349421 -- SSugarSha VIP owner
             if type(isfile) == "function" and type(readfile) == "function"
                 and isfile("Minhduc_Tree_Settings.json") then
                 local ok, settings = pcall(function()
